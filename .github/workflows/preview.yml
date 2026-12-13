@@ -14,9 +14,11 @@ jobs:
         with:
           node-version: '22'
       - run: node scripts/audit-public-tree.mjs
-      - run: npm test
-      - run: powershell.exe -NoProfile -File packaging/windows/Test-WindowsPackaging.ps1
       - run: powershell.exe -NoProfile -File packaging/windows/Build-Windows.ps1
+      - run: npm test
+        env:
+          HUB_TEST_USE_PACKAGED_RUNNER: '1'
+      - run: powershell.exe -NoProfile -File packaging/windows/Test-WindowsPackaging.ps1
       - name: Prepare preview bundle
         shell: pwsh
         run: |

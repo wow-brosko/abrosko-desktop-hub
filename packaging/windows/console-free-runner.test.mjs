@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url'
 import {buildChildEnv} from '../../packages/runtime/child-env.cjs'
 
 const build=fileURLToPath(new URL('./Build-ConsoleFreeRunner.ps1',import.meta.url))
+const packagedRunner = fileURLToPath(new URL('../../dist/windows/ConsoleFreeRunner.exe', import.meta.url))
 const childEnv = buildChildEnv(process.env)
 const run = (file, args, cwd) => new Promise(resolve => {
   execFile(file, args, { cwd, windowsHide: true, env: childEnv, timeout: 30000 }, (error, stdout) => {
@@ -23,8 +24,12 @@ test('console-free runner: GUI subsystem, fixed child, no console, exit propagat
  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'hub runner-')),exe=path.join(temp,'ConsoleFreeRunner.exe'),script=path.join(temp,'start-hub-connector.ps1')
  t.after(()=>fs.rm(temp,{recursive:true,force:true}))
  const shell=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
- const built=await run(shell,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',build,'-OutputPath',exe])
- assert.ok(built.code === 0, 'synthetic runner compilation failed or timed out')
+ if (process.env.HUB_TEST_USE_PACKAGED_RUNNER === '1') {
+  await fs.copyFile(packagedRunner, exe);
+ } else {
+  const built = await run(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', build, '-OutputPath', exe]);
+  assert.ok(built.code === 0, built.timedOut ? 'synthetic runner compilation timed out' : 'synthetic runner compilation failed');
+ }
 
  const pe=await fs.readFile(exe),peOffset=pe.readUInt32LE(0x3c)
  assert.equal(pe.toString('latin1',peOffset,peOffset+4),'PE\0\0')

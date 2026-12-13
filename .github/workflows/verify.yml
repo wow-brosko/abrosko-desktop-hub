@@ -27,8 +27,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-      - run: npm test
       - run: powershell.exe -NoProfile -File packaging/windows/Build-Windows.ps1
+      - run: npm test
+        env:
+          HUB_TEST_USE_PACKAGED_RUNNER: '1'
       - run: powershell.exe -NoProfile -File packaging/windows/Test-WindowsPackaging.ps1
       - run: powershell.exe -NoProfile -File packaging/windows/Test-WindowsGateway.ps1
       - run: powershell.exe -NoProfile -STA -File packaging/windows/Test-WindowsLaunchHardening.ps1
