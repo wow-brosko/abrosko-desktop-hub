@@ -48,6 +48,8 @@ namespace ABrosko.DesktopHub
                     Check(HasText(shell, "HTTP 422"), "typed source failure visible");
                     Check(!HasText(shell, "server_rejected"), "raw reason hidden");
                 }
+                using (var dialog = new BridgeRouteDialog(folder, store.Load().Settings))
+                    Check(HasText(dialog, L.T("route.thread")), "localized route editor field visible");
             }
 
             long old = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 120000;
@@ -60,6 +62,23 @@ namespace ABrosko.DesktopHub
             File.Delete(report);
             using (var shell = new StandaloneShell(store))
                 Check(HasText(shell, L.T("diag.none")), "absent report described");
+
+            File.WriteAllText(store.FilePath, "{\"schemaVersion\":1,\"delivery\":{\"enabled\":true},\"routes\":{"
+                + "\"telegram\":{\"enabled\":true,\"routeKey\":\"tg-test\",\"tokenRef\":\"HUB_FIXTURE_TOKEN\"},"
+                + "\"codex\":{\"enabled\":true,\"routeKey\":\"cx-test\"}}}", utf8);
+            var route = new BridgeRoute { TelegramRouteKey = "tg-test", CodexRouteKey = "cx-test",
+                ChatId = 111, UserId = 222, ThreadId = "synthetic-thread", CodexPath = Path.Combine(folder, "WindowSmoke.cs"), WorkspacePath = folder };
+            Check(BridgeRouteFile.Validate(route, store.Load().Settings) == null, "valid route form data");
+            Check(BridgeRouteFile.Save(folder, route, BridgeRouteFile.Load(folder)) == null, "route saved for runtime");
+            var saved = BridgeRouteFile.Load(folder);
+            Check(saved.State == RouteFileState.Ok && saved.Route.ThreadId == route.ThreadId, "route roundtrip");
+            bool routeOk;
+            BridgeRouteFile.Check(folder, out routeOk);
+            Check(routeOk, "offline route check");
+            File.WriteAllText(Path.Combine(folder, BridgeRouteFile.DatabaseName) + ".enrolled", "enrolled\n", utf8);
+            route.ThreadId = "replacement-thread";
+            Check(BridgeRouteFile.Save(folder, route, saved) == "route.err.enrolled", "enrolled route cannot be redirected");
+            Check(BridgeRouteFile.Load(folder).Route.ThreadId == "synthetic-thread", "existing route remains bound");
         }
     }
 }
@@ -73,7 +92,7 @@ try {
     [ABrosko.DesktopHub.WindowSmoke]::Run($folder)
     Write-Output 'Native window smoke passed in English and Russian'
 } finally {
-    foreach ($name in 'WindowSmoke.cs','settings.json','hub-connector-status.json') {
+    foreach ($name in 'WindowSmoke.cs','settings.json','hub-connector-status.json','bridge-route.json','telegram-codex.sqlite.enrolled') {
         [IO.File]::Delete((Join-Path $folder $name))
     }
     [IO.Directory]::Delete($folder)

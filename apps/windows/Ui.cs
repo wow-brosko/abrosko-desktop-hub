@@ -258,7 +258,10 @@ namespace ABrosko.DesktopHub
         private int width;
         private int y;
         private int tab;
+        private int lastGap;
         private Card card;
+        // Width of the key column in card rows; KeyPill and KeyValue share it so values line up.
+        private const int KeyW = 240;
 
         public PageBuilder()
         {
@@ -280,9 +283,10 @@ namespace ABrosko.DesktopHub
             c.TabIndex = tab++;
             host.Controls.Add(c);
             y += c.Height + gapAfter;
+            lastGap = gapAfter;
         }
 
-        public Label AddText(string text, float px, bool strong, Color color, int gapAfter)
+        private Label MakeLabel(string text, float px, bool strong, Color color, int w)
         {
             Label l = new Label();
             l.AutoSize = false;
@@ -292,9 +296,15 @@ namespace ABrosko.DesktopHub
             l.ForeColor = color;
             l.BackColor = bg;
             // Measured narrower than the label so the label's own text padding cannot add a clipped line.
-            Size m = TextRenderer.MeasureText(text, l.Font, new Size(width - Theme.S(10), 100000),
+            Size m = TextRenderer.MeasureText(text, l.Font, new Size(Math.Max(1, w - Theme.S(10)), 100000),
                 TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-            l.Size = new Size(width, m.Height + Theme.S(4));
+            l.Size = new Size(w, m.Height + Theme.S(4));
+            return l;
+        }
+
+        public Label AddText(string text, float px, bool strong, Color color, int gapAfter)
+        {
+            Label l = MakeLabel(text, px, strong, color, width);
             Place(l, gapAfter);
             return l;
         }
@@ -306,7 +316,12 @@ namespace ABrosko.DesktopHub
         }
 
         public void Lead(string text) { AddText(text, Theme.FsLead, false, Theme.P.Muted, Theme.S(16)); }
-        public void Section(string text) { AddText(text, Theme.FsSection, true, Theme.P.Text, Theme.S(8)); }
+        // A section heading always gets clear space above it, whatever block came before.
+        public void Section(string text)
+        {
+            y += Math.Max(0, Theme.S(20) - lastGap);
+            AddText(text, Theme.FsSection, true, Theme.P.Text, Theme.S(8));
+        }
         public Label Body(string text) { return AddText(text, Theme.FsBody, false, Theme.P.Text, Theme.S(8)); }
         public Label Small(string text) { return AddText(text, Theme.FsSmall, false, Theme.P.Muted, Theme.S(8)); }
 
@@ -337,6 +352,7 @@ namespace ABrosko.DesktopHub
             left = Theme.S(Theme.Pad);
             width = Theme.S(Theme.ContentW);
             y = bottom + Theme.S(Theme.Gap);
+            lastGap = Theme.S(Theme.Gap);
             card = null;
         }
 
@@ -370,6 +386,7 @@ namespace ABrosko.DesktopHub
                 x += c.Width + Theme.S(8);
             }
             y += h + gapAfter;
+            lastGap = gapAfter;
         }
 
         // Visible label, then the input (cs[0]) with optional companions, then an optional hint.
@@ -409,17 +426,28 @@ namespace ABrosko.DesktopHub
             k.ForeColor = Theme.P.Muted;
             k.BackColor = bg;
             k.TextAlign = ContentAlignment.MiddleLeft;
-            k.Size = new Size(Theme.S(240), Theme.S(24));
+            k.Size = new Size(Theme.S(KeyW), Theme.S(24));
             Pill pill = new Pill(value, kind);
             pill.BackColor = bg;
             pill.AccessibleName = key + ": " + value;
             Row(Theme.S(6), k, pill);
         }
 
+        // Key on the left, value in the same column as KeyPill values; either side wraps if it has to.
         public void KeyValue(string key, string value)
         {
-            AddText(key, Theme.FsSmall, false, Theme.P.Muted, Theme.S(2));
-            AddText(value, Theme.FsBody, false, Theme.P.Text, Theme.S(8));
+            int keyW = Theme.S(KeyW);
+            int valueX = left + keyW + Theme.S(8);
+            Label k = MakeLabel(key, Theme.FsBody, false, Theme.P.Muted, keyW);
+            Label v = MakeLabel(value, Theme.FsBody, false, Theme.P.Text, Math.Max(Theme.S(80), width - keyW - Theme.S(8)));
+            k.Location = new Point(left, y);
+            v.Location = new Point(valueX, y);
+            k.TabIndex = tab++;
+            v.TabIndex = tab++;
+            host.Controls.Add(k);
+            host.Controls.Add(v);
+            lastGap = Theme.S(6);
+            y += Math.Max(Theme.S(24), Math.Max(k.Height, v.Height)) + lastGap;
         }
 
         public Label Status()

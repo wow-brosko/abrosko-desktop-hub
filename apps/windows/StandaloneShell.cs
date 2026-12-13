@@ -236,6 +236,7 @@ namespace ABrosko.DesktopHub
             var token = Ui.MakeTextBox(420, 48); token.Text = settings.TelegramTokenRef;
             p.Field(L.T("field.tokenRef"), L.T("field.tokenRef.hint"), token);
             SaveAction(p, delegate(HubSettings s) { s.TelegramEnabled = on.Checked; s.TelegramRouteKey = route.Text.Trim(); s.TelegramTokenRef = token.Text.Trim(); });
+            RouteAction(p);
         }
 
         private void RenderCodex(PageBuilder p)
@@ -247,6 +248,19 @@ namespace ABrosko.DesktopHub
             var path = Ui.MakeTextBox(420, 255); path.Text = settings.CodexHomePath;
             p.Field(L.T("field.homePath"), L.T("field.homePath.hint"), path);
             SaveAction(p, delegate(HubSettings s) { s.CodexEnabled = on.Checked; s.CodexRouteKey = route.Text.Trim(); s.CodexHomePath = path.Text.Trim(); });
+            RouteAction(p);
+        }
+
+        // Opens the local bridge-route.json editor. It works from the settings as last saved, never from unsaved edits.
+        private void RouteAction(PageBuilder p)
+        {
+            p.Section(L.T("route.section"));
+            p.Small(L.T("route.entry"));
+            var open = Ui.MakeButton(L.T("route.open"), false);
+            open.Click += delegate {
+                using (var dialog = new BridgeRouteDialog(store.DirectoryPath, settings)) dialog.ShowDialog(this);
+            };
+            p.Row(Theme.S(8), open);
         }
 
         private void RenderIntegrations(PageBuilder p)

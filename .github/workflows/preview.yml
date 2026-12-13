@@ -21,9 +21,9 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force artifacts/preview-package | Out-Null
-          Copy-Item -LiteralPath dist/windows/ABroskoDesktopHub.exe, dist/windows/ConsoleFreeRunner.exe, dist/windows/start-hub-connector.ps1, dist/windows/manifest.json -Destination artifacts/preview-package
-          Copy-Item -LiteralPath packaging/windows/Install-Windows.ps1 -Destination artifacts
-          Compress-Archive -LiteralPath artifacts/preview-package, artifacts/Install-Windows.ps1 -DestinationPath artifacts/abrosko-desktop-hub-preview.zip
+          Copy-Item -LiteralPath dist/windows/ABroskoDesktopHub.exe, dist/windows/ConsoleFreeRunner.exe, dist/windows/start-hub-connector.ps1, dist/windows/hub-runtime.cjs, dist/windows/manifest.json -Destination artifacts/preview-package
+          Copy-Item -LiteralPath packaging/windows/Install-Windows.ps1, packaging/windows/Set-HubAutostart.ps1 -Destination artifacts
+          Compress-Archive -LiteralPath artifacts/preview-package, artifacts/Install-Windows.ps1, artifacts/Set-HubAutostart.ps1 -DestinationPath artifacts/abrosko-desktop-hub-preview.zip
           $digest = (Get-FileHash -LiteralPath artifacts/abrosko-desktop-hub-preview.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -LiteralPath artifacts/abrosko-desktop-hub-preview.zip.sha256 -Value "$digest  abrosko-desktop-hub-preview.zip" -Encoding ASCII
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

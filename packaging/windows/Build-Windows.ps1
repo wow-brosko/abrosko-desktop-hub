@@ -3,7 +3,7 @@
   Builds the Desktop Hub Windows package with Windows PowerShell 5.1 (Add-Type, C# 5). No downloads, no install.
 .DESCRIPTION
   Output (in -OutputDir): ABroskoDesktopHub.exe (WinForms GUI), ConsoleFreeRunner.exe, start-hub-connector.ps1,
-  and manifest.json (SHA-256 of every file). GatewayTunnel.cs is compiled into the GUI only when the app sources
+  bundled hub-runtime.cjs, and manifest.json (SHA-256 of every file). GatewayTunnel.cs is compiled into the GUI only when the app sources
   reference its integration entry points (GatewayWiring / GatewayController); otherwise it is left out.
   The runner is compiled separately by the existing Build-ConsoleFreeRunner.ps1.
 .PARAMETER AppSourceDir
@@ -48,7 +48,7 @@ if ((Test-Path -LiteralPath $OutputDir) -and -not (Test-Path -LiteralPath $marke
 }
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 Set-Content -LiteralPath $marker -Value 'abrosko-desktop-hub build output' -Encoding ASCII
-foreach ($old in 'ABroskoDesktopHub.exe','ConsoleFreeRunner.exe','start-hub-connector.ps1','manifest.json') {
+foreach ($old in 'ABroskoDesktopHub.exe','ConsoleFreeRunner.exe','start-hub-connector.ps1','hub-runtime.cjs','manifest.json') {
     Remove-Item -LiteralPath (Join-Path $OutputDir $old) -Force -ErrorAction SilentlyContinue
 }
 
@@ -66,8 +66,14 @@ Write-Host ('GUI built: {0} (GatewayTunnel {1})' -f $guiExe, $(if ($integrated) 
 # 3) Generic connector launcher
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'start-hub-connector.ps1') -Destination $OutputDir -Force
 
+# 3b) Deterministic bundled runtime (explicit module allowlist; fails if any module is missing). No downloads.
+$nodeCmd = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $nodeCmd) { throw 'node.exe is required at build time to bundle hub-runtime.cjs.' }
+& $nodeCmd.Source (Join-Path $repo 'scripts\build-hub-runtime.mjs') --out (Join-Path $OutputDir 'hub-runtime.cjs')
+if ($LASTEXITCODE -ne 0) { throw 'hub-runtime.cjs bundling failed.' }
+
 # 4) Hash manifest
-$files = foreach ($name in 'ABroskoDesktopHub.exe','ConsoleFreeRunner.exe','start-hub-connector.ps1') {
+$files = foreach ($name in 'ABroskoDesktopHub.exe','ConsoleFreeRunner.exe','start-hub-connector.ps1','hub-runtime.cjs') {
     $p = Join-Path $OutputDir $name
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Build did not produce $name." }
     [pscustomobject]@{ path = $name; sha256 = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant(); size = (Get-Item -LiteralPath $p).Length }

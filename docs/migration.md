@@ -29,6 +29,13 @@ node packages/core/migration-preflight.cjs --source source.sqlite --cursor water
 node packages/core/migration-preflight.cjs --legacy connector-state-copy.json --manifest source-byte-counts.json
 ```
 
+For exact comparison use `migration-identity.cjs` with `--source-db`,
+`--dest-db`, `--source-manifest` and `--dest-manifest`. Give it detached SQLite
+copies and per-side manifests mapping local route IDs to objects with `file`
+and `offset`. The report compares queue rows and acknowledgements, hashes
+the copied logs locally and checks newline boundaries in bytes. Its output
+contains aggregate counts and reason codes. Keep both manifests private.
+
 Перед переключением сохранить конфигурацию, очереди, историю и смещения.
 В тестовой копии отключить внешнюю отправку. Подтвердить единственного владельца
 очереди и ограничить поток событиями после контрольной позиции. Принятые и
@@ -41,3 +48,8 @@ node packages/core/migration-preflight.cjs --legacy connector-state-copy.json --
 коннектора проверяются по отдельному списку размеров файлов. В список вносятся
 UUID маршрутов и размеры копий журналов. Пути из старого состояния не открываются.
 Отсутствующие журналы и неподтверждённые операции требуют сверки перед переходом.
+
+`migration-identity.cjs` сравнивает записи очереди и подтверждений, содержимое
+журналов и границы строк в байтах. Для запуска укажите `--source-db`,
+`--dest-db`, `--source-manifest` и `--dest-manifest`. Манифесты остаются локальными,
+а отчёт содержит только счётчики и причины расхождений.

@@ -40,6 +40,7 @@ function createStatusReporter({ dir, reasons = new Set(), now = Date.now, write 
         enable() { enabled = Boolean(file); },
         pingOk() { try { ping = { ok: true, time: now() }; } catch { /* ignored */ } },
         pingFailed() { try { ping = { ok: false, time: now() }; } catch { /* ignored */ } },
+        clearPing() { ping = null; },
         // configured: validated configured routes; present: routes whose source file is currently discovered.
         setRoutes(configured, present) {
             routes = isCount(configured) && isCount(present) && present <= configured ? { configured, sourceFilesPresent: present } : null;

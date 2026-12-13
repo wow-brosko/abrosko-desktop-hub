@@ -20,3 +20,9 @@ build/
 *.dll
 *.msi
 settings.json
+bridge-route.json
+bridge-route.json.bak
+bridge-route.json.tmp-*
+connector.json
+source-byte-counts.json
+*.sqlite.enrolled

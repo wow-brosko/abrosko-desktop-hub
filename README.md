@@ -13,6 +13,7 @@ stay with the installation.
 - Run `npm test` from the repository root.
 - Build the native window on Windows using the instructions in [Windows development](docs/windows.md).
 - See [Architecture](docs/architecture.md) for process boundaries and the configuration contract.
+- See [Telegram and Codex preview](docs/telegram-codex.md) to enroll a dedicated test bot.
 
 ## Current limitations
 

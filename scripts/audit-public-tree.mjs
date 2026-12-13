@@ -14,7 +14,7 @@ const forbiddenExtensions = new Set([
   '.log', '.jsonl', '.db', '.sqlite', '.sqlite3', '.pem', '.key', '.pfx', '.kdbx',
   '.zip', '.exe', '.dll', '.msi', '.png', '.jpeg', '.jpg', '.webp', '.mp4',
 ])
-const forbiddenName = /^(?:auth\.json|settings\.json|known_hosts|id_rsa|id_ed25519|\.env(?:\..*)?)$/i
+const forbiddenName = /^(?:auth\.json|settings\.json|bridge-route\.json(?:\.bak|\.tmp-.*)?|connector\.json|source-byte-counts\.json|.*\.sqlite\.enrolled|known_hosts|id_rsa|id_ed25519|\.env(?:\..*)?)$/i
 const privateDirectory = /(?:^|\/)(?:private-history|evidence|node_modules|artifacts|\.codex|\.ssh)(?:\/|$)/i
 const findings = [
   ['provider-token', /(?:gh[pousr]_[A-Za-z0-9]{32,}|github_pat_[A-Za-z0-9_]{40,}|sk-(?:proj-|ant-|svcacct-)[A-Za-z0-9_-]{25,}|\b\d{7,14}:[A-Za-z0-9_-]{32,})/],
