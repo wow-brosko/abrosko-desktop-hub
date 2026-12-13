@@ -49,6 +49,23 @@ test('console-free runner: GUI subsystem, fixed child, no console, exit propagat
   return result.stdout.trim().split(/\r?\n/).pop();
  };
  const harnessDir=await fs.mkdtemp(path.join(os.tmpdir(),'hub runner h-'));t.after(()=>fs.rm(harnessDir,{recursive:true,force:true}))
+ const launchFixture = harness => {
+  const child = spawn(shell, [...scriptArgs, harness], {
+   cwd: harnessDir, windowsHide: true, env: childEnv, stdio: 'ignore'
+  });
+  const exited = new Promise(resolve => {
+   child.once('exit', resolve);
+   child.once('error', () => resolve('failed'));
+  });
+  return {child, exited};
+ };
+ const waitFor = async (check, message) => {
+  for (let i = 0; i < 600; i++) {
+   if (await check()) return;
+   await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail(message);
+ };
  const runOnce=(args,cwd)=>call(`[Console]::Out.WriteLine($t.GetMethod('Run').Invoke($null,@([string[]]@(${args}),'${temp.replace(/'/g,"''")}')))`,cwd)
  const supervise=(args,name,max,delay,stable)=>call(`[Console]::Out.WriteLine($t.GetMethod('Supervise').Invoke($null,@([string[]]@(${args}),'${temp.replace(/'/g,"''")}','${name}',${max},${delay},${stable})))`)
 
@@ -77,11 +94,31 @@ exit 0
 
  // Duplicate supervisors are rejected while the singleton is held.
  await fs.rm(counter)
- // The holder is a separate process: a mutex is re-entrant within the owning thread.
- const held=await call(`$h=Start-Process -PassThru -WindowStyle Hidden -FilePath '${shell.replace(/'/g,"''")}' -ArgumentList '-NoProfile','-Command','$m=New-Object Threading.Mutex($true,''${name}-dup'');Start-Sleep 30'
-try{Start-Sleep 3;[Console]::Out.WriteLine($t.GetMethod('Supervise').Invoke($null,@([string[]]@(),'${temp.replace(/'/g,"''")}','${name}-dup',2,50,1500)))}finally{Stop-Process -Id $h.Id -Force}`)
- assert.equal(held,'73','duplicate supervisor rejected')
- await assert.rejects(fs.access(counter),'rejected supervisor launches nothing')
+ // A separate process publishes readiness after acquiring the mutex and holds it until cleanup.
+ const holderReady = path.join(harnessDir, 'mutex-ready');
+ const holderScript = await writeHarness(`
+$mutex = [Threading.Mutex]::new($true, '${name}-dup')
+try {
+  [IO.File]::WriteAllText('${holderReady.replace(/'/g, "''")}', 'held')
+  [Threading.Thread]::Sleep(180000)
+} finally {
+  $mutex.ReleaseMutex()
+  $mutex.Dispose()
+}`);
+ const holder = launchFixture(holderScript);
+ try {
+  await waitFor(async () => {
+   assert.equal(holder.child.exitCode, null, 'mutex holder exited before the duplicate check');
+   try { return (await fs.readFile(holderReady, 'utf8')) === 'held'; }
+   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  }, 'mutex holder did not signal acquisition');
+  assert.equal(await supervise('', name + '-dup', 2, 50, 600000), '73', 'duplicate supervisor rejected');
+  assert.equal(holder.child.exitCode, null, 'mutex holder must outlive the duplicate check');
+  await assert.rejects(fs.access(counter), 'rejected supervisor launches nothing');
+ } finally {
+  holder.child.kill('SIGKILL');
+  await holder.exited;
+ }
  assert.equal(await supervise("'x'",name,2,50,1500),'64','supervisor rejects arguments')
 
  // Ownership: stopping ONLY the supervisor process must also end its script and that script's child.
@@ -92,22 +129,20 @@ Start-Sleep 120
  await fs.rm(path.join(temp,'pids.txt'),{force:true})
  const alive=id=>{try{process.kill(id,0);return true}catch(e){return e.code==='EPERM'}}
  const supervisorScript = await writeHarness(`$null=$t.GetMethod('Supervise').Invoke($null,@([string[]]@(),'${temp.replace(/'/g, "''")}','${name}-own',5,50,60000))`);
- const supervisor = spawn(shell, [...scriptArgs, supervisorScript], {
-  cwd: harnessDir, windowsHide: true, env: childEnv, stdio: 'ignore'
- });
- const supervisorExit = new Promise(resolve => {
-  supervisor.once('exit', resolve);
-  supervisor.once('error', () => resolve('failed'));
- });
+ const {child: supervisor, exited: supervisorExit} = launchFixture(supervisorScript);
  const supId = supervisor.pid
  assert.ok(Number.isSafeInteger(supId)&&supId>0,'synthetic supervisor started')
  let supGone=false,ids
  try{
-  for(let i=0;i<100&&!ids;i++){
-   try{ids=(await fs.readFile(path.join(temp,'pids.txt'),'utf8')).split('|').map(Number)}catch{await new Promise(r=>setTimeout(r,100))}
-   if(ids&&ids.some(n=>!n))ids=undefined
-  }
-  assert.ok(ids,'synthetic script and child started')
+  await waitFor(async () => {
+   assert.equal(supervisor.exitCode, null, 'synthetic supervisor exited before starting its child');
+   let report;
+   try { report = await fs.readFile(path.join(temp, 'pids.txt'), 'utf8'); }
+   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+   if (!/^\d+\|\d+$/.test(report)) return false;
+   ids = report.split('|').map(Number);
+   return true;
+  }, 'synthetic script and its child did not report their PIDs');
   assert.ok(alive(ids[0])&&alive(ids[1]),'script and child alive under supervisor')
   process.kill(supId,'SIGKILL') // only the supervisor
   await supervisorExit
