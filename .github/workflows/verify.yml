@@ -31,3 +31,5 @@ jobs:
       - run: powershell.exe -NoProfile -File packaging/windows/Build-Windows.ps1
       - run: powershell.exe -NoProfile -File packaging/windows/Test-WindowsPackaging.ps1
       - run: powershell.exe -NoProfile -File packaging/windows/Test-WindowsGateway.ps1
+      - run: powershell.exe -NoProfile -File packaging/windows/Test-ConnectorReport.ps1
+      - run: powershell.exe -NoProfile -STA -File packaging/windows/Test-NativeWindow.ps1

@@ -34,6 +34,39 @@ namespace ABrosko.DesktopHub
         }
     }
 
+    // Scrollable page that can take keyboard focus, so pages without inputs can still be scrolled from the keyboard.
+    internal sealed class ScrollPage : Panel
+    {
+        public ScrollPage()
+        {
+            SetStyle(ControlStyles.Selectable, true);
+            TabStop = true;
+            AccessibleRole = AccessibleRole.Pane;
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            if (keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.PageUp || keyData == Keys.PageDown) return true;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            int step = 0;
+            if (e.KeyCode == Keys.Down) step = Theme.S(Theme.RowH);
+            else if (e.KeyCode == Keys.Up) step = -Theme.S(Theme.RowH);
+            else if (e.KeyCode == Keys.PageDown) step = Math.Max(Theme.S(Theme.RowH), ClientSize.Height - Theme.S(Theme.RowH));
+            else if (e.KeyCode == Keys.PageUp) step = -Math.Max(Theme.S(Theme.RowH), ClientSize.Height - Theme.S(Theme.RowH));
+            if (step != 0)
+            {
+                Point p = AutoScrollPosition;
+                AutoScrollPosition = new Point(-p.X, Math.Max(0, -p.Y + step));
+                e.Handled = true;
+            }
+            base.OnKeyDown(e);
+        }
+    }
+
     // Status chip. The state is always carried by the text; colour only reinforces it.
     internal sealed class Pill : Control
     {
@@ -54,7 +87,7 @@ namespace ABrosko.DesktopHub
                 case "info": bg = p.PillInfoBg; ink = p.PillInfoInk; break;
                 default: bg = p.PillNeutralBg; ink = p.PillNeutralInk; break;
             }
-            Font = Theme.GetFont(Theme.FsSmall, true);
+            Font = Theme.Font(Theme.FsSmall, true);
             Text = text;
             AccessibleRole = AccessibleRole.StaticText;
             AccessibleName = text;
@@ -82,6 +115,53 @@ namespace ABrosko.DesktopHub
         }
     }
 
+    // Left navigation. A native list box keeps arrow keys, Home/End, type-ahead and screen-reader item
+    // announcements; only the painting is custom. Selection is shown by fill, weight and a bar, not colour alone.
+    internal sealed class NavList : ListBox
+    {
+        public NavList()
+        {
+            DrawMode = DrawMode.OwnerDrawFixed;
+            BorderStyle = BorderStyle.None;
+            IntegralHeight = false;
+            ItemHeight = Math.Min(255, Theme.S(Theme.RowH));
+            Font = Theme.Font(Theme.FsBody, false);
+            AccessibleRole = AccessibleRole.List;
+        }
+
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+        protected override void OnDrawItem(DrawItemEventArgs e)
+        {
+            if (e.Index < 0 || e.Index >= Items.Count) return;
+            Palette p = Theme.P;
+            Graphics g = e.Graphics;
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            using (SolidBrush back = new SolidBrush(BackColor)) g.FillRectangle(back, e.Bounds);
+            Rectangle r = Rectangle.Inflate(e.Bounds, -Theme.S(8), -Theme.S(3));
+            if (selected)
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath path = Ui.Rounded(r, Theme.S(Theme.RadiusCard)))
+                using (SolidBrush fill = new SolidBrush(p.AccentSoft))
+                {
+                    g.FillPath(fill, path);
+                    if (Focused)
+                    {
+                        using (Pen pen = new Pen(Theme.HighContrast ? p.Text : p.Focus, 2f)) g.DrawPath(pen, path);
+                    }
+                }
+                using (SolidBrush bar = new SolidBrush(p.AccentInk))
+                    g.FillRectangle(bar, r.X + Theme.S(4), r.Y + Theme.S(9), Theme.S(3), Math.Max(1, r.Height - Theme.S(18)));
+            }
+            Rectangle textRect = new Rectangle(r.X + Theme.S(16), r.Y, Math.Max(1, r.Width - Theme.S(24)), r.Height);
+            TextRenderer.DrawText(g, Convert.ToString(Items[e.Index]), Theme.Font(Theme.FsBody, selected), textRect,
+                selected ? p.AccentInk : p.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+    }
+
     internal static class Ui
     {
         public static GraphicsPath Rounded(Rectangle r, int radius)
@@ -105,7 +185,7 @@ namespace ABrosko.DesktopHub
             b.Text = text;
             b.UseMnemonic = false;
             b.FlatStyle = FlatStyle.Flat;
-            b.Font = Theme.GetFont(Theme.FsBody, primary);
+            b.Font = Theme.Font(Theme.FsBody, primary);
             b.BackColor = primary ? p.Primary : p.Surface;
             b.ForeColor = primary ? p.PrimaryInk : p.Text;
             Color edge = primary ? p.Primary : p.Control;
@@ -133,7 +213,7 @@ namespace ABrosko.DesktopHub
         {
             TextBox t = new TextBox();
             t.BorderStyle = BorderStyle.FixedSingle;
-            t.Font = Theme.GetFont(Theme.FsBody, false);
+            t.Font = Theme.Font(Theme.FsBody, false);
             t.BackColor = Theme.P.Surface;
             t.ForeColor = Theme.P.Text;
             t.Width = width;
@@ -146,7 +226,7 @@ namespace ABrosko.DesktopHub
             ComboBox c = new ComboBox();
             c.DropDownStyle = ComboBoxStyle.DropDownList;
             c.FlatStyle = FlatStyle.Flat;
-            c.Font = Theme.GetFont(Theme.FsBody, false);
+            c.Font = Theme.Font(Theme.FsBody, false);
             c.BackColor = Theme.P.Surface;
             c.ForeColor = Theme.P.Text;
             c.Width = width;
@@ -157,7 +237,7 @@ namespace ABrosko.DesktopHub
         public static NumericUpDown MakeNumber(int min, int max, int value)
         {
             NumericUpDown n = new NumericUpDown();
-            n.Font = Theme.GetFont(Theme.FsBody, false);
+            n.Font = Theme.Font(Theme.FsBody, false);
             n.BackColor = Theme.P.Surface;
             n.ForeColor = Theme.P.Text;
             n.Minimum = min;
@@ -171,7 +251,7 @@ namespace ABrosko.DesktopHub
     // Top-down layout in a fixed readable column; all metrics are DPI-scaled tokens.
     internal sealed class PageBuilder
     {
-        public readonly Panel Page;
+        public readonly ScrollPage Page;
         private Control host;
         private Color bg;
         private int left;
@@ -182,7 +262,7 @@ namespace ABrosko.DesktopHub
 
         public PageBuilder()
         {
-            Page = new Panel();
+            Page = new ScrollPage();
             Page.Dock = DockStyle.Fill;
             Page.AutoScroll = true;
             Page.BackColor = Theme.P.Ground;
@@ -208,7 +288,7 @@ namespace ABrosko.DesktopHub
             l.AutoSize = false;
             l.UseMnemonic = false;
             l.Text = text;
-            l.Font = Theme.GetFont(px, strong);
+            l.Font = Theme.Font(px, strong);
             l.ForeColor = color;
             l.BackColor = bg;
             // Measured narrower than the label so the label's own text padding cannot add a clipped line.
@@ -308,7 +388,7 @@ namespace ABrosko.DesktopHub
             c.UseMnemonic = false;
             c.Text = text;
             c.Checked = value;
-            c.Font = Theme.GetFont(Theme.FsBody, false);
+            c.Font = Theme.Font(Theme.FsBody, false);
             c.ForeColor = Theme.P.Text;
             c.BackColor = bg;
             c.AutoSize = false;
@@ -325,7 +405,7 @@ namespace ABrosko.DesktopHub
             k.AutoSize = false;
             k.UseMnemonic = false;
             k.Text = key;
-            k.Font = Theme.GetFont(Theme.FsBody, false);
+            k.Font = Theme.Font(Theme.FsBody, false);
             k.ForeColor = Theme.P.Muted;
             k.BackColor = bg;
             k.TextAlign = ContentAlignment.MiddleLeft;
@@ -347,7 +427,7 @@ namespace ABrosko.DesktopHub
             Label l = new Label();
             l.AutoSize = false;
             l.UseMnemonic = false;
-            l.Font = Theme.GetFont(Theme.FsBody, false);
+            l.Font = Theme.Font(Theme.FsBody, false);
             l.ForeColor = Theme.P.Muted;
             l.BackColor = bg;
             l.Size = new Size(width, Theme.S(44));

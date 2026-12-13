@@ -29,12 +29,13 @@ namespace ABrosko.DesktopHub
         public const float FsTitle = 20f, FsLead = 16f, FsSection = 15f, FsBody = 14f, FsSmall = 12f;
         // --pad 24, --card-pad 16, --gap 12, --control-h 32, --row-h 40, --nav-w 240, --radius-card 8, --radius-chip 4
         public const int Pad = 24, CardPad = 16, Gap = 12, ControlH = 32, RowH = 40, NavW = 240, RadiusCard = 8, RadiusChip = 4;
-        public const int ContentW = 680;
+        public const int ContentW = 680; // --content-w
 
         public static Palette P = Light();
         public static float Scale = 1f;
         public static bool HighContrast;
-        private static readonly Dictionary<string, Font> Fonts = new Dictionary<string, Font>();
+        // The method below is named Font (shared API), so the type is written out in full inside this class.
+        private static readonly Dictionary<string, System.Drawing.Font> Fonts = new Dictionary<string, System.Drawing.Font>();
 
         public static int S(int px)
         {
@@ -42,13 +43,13 @@ namespace ABrosko.DesktopHub
         }
 
         // Point sizes scale with the process DPI, so CSS px map to pt at 96 dpi (x0.75).
-        public static Font GetFont(float px, bool strong)
+        public static System.Drawing.Font Font(float px, bool strong)
         {
             string key = px.ToString(System.Globalization.CultureInfo.InvariantCulture) + (strong ? "s" : "r");
-            Font f;
+            System.Drawing.Font f;
             if (!Fonts.TryGetValue(key, out f))
             {
-                f = new Font(strong ? "Segoe UI Semibold" : "Segoe UI", px * 0.75f, FontStyle.Regular, GraphicsUnit.Point);
+                f = new System.Drawing.Font(strong ? "Segoe UI Semibold" : "Segoe UI", px * 0.75f, FontStyle.Regular, GraphicsUnit.Point);
                 Fonts.Add(key, f);
             }
             return f;

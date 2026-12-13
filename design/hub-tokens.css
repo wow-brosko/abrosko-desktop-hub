@@ -79,6 +79,7 @@
   --row-h: 40px;
   --nav-w: 240px;     /* fits the longest label, «Telegram и автоматизация», at semibold on one line */
   --nav-rail-w: 56px;
+  --content-w: 680px; /* readable page column; native mirror: apps/windows/Theme.cs (ContentW) */
 
   /* motion: feedback only */
   --t-fast: 120ms;

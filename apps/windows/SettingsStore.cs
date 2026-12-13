@@ -77,10 +77,13 @@ namespace ABrosko.DesktopHub
         private readonly string path;
         private string knownStamp;
 
-        public SettingsStore()
+        public SettingsStore() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ABrosko", "DesktopHub"))
         {
-            string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            path = Path.Combine(Path.Combine(Path.Combine(root, "ABrosko"), "DesktopHub"), "settings.json");
+        }
+
+        internal SettingsStore(string directory)
+        {
+            path = Path.Combine(directory, "settings.json");
         }
 
         public string FilePath { get { return path; } }
@@ -234,6 +237,16 @@ namespace ABrosko.DesktopHub
             return true;
         }
 
+        public static bool IsRouteKey(string v)
+        {
+            return v != null && RouteKey.IsMatch(v);
+        }
+
+        public static bool IsReference(string v)
+        {
+            return v != null && Reference.IsMatch(v);
+        }
+
         public static bool LooksSecret(string v)
         {
             if (string.IsNullOrEmpty(v)) return false;
@@ -316,9 +329,9 @@ namespace ABrosko.DesktopHub
 
             Dictionary<string, object> integ = Section(root, "integrations", ref bad);
             dropped += Unknown(integ, "sub2api", "automation");
-            Dictionary<string, object> sub = Section(integ, "sub2api", ref bad);
-            dropped += Unknown(sub, "enabled");
-            s.Sub2ApiEnabled = Bool(sub, "enabled", s.Sub2ApiEnabled, ref bad);
+            Dictionary<string, object> sub2api = Section(integ, "sub2api", ref bad);
+            dropped += Unknown(sub2api, "enabled");
+            s.Sub2ApiEnabled = Bool(sub2api, "enabled", s.Sub2ApiEnabled, ref bad);
             Dictionary<string, object> auto = Section(integ, "automation", ref bad);
             dropped += Unknown(auto, "enabled");
             s.AutomationEnabled = Bool(auto, "enabled", s.AutomationEnabled, ref bad);

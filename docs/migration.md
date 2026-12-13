@@ -19,10 +19,14 @@ For a rehearsal, run the preflight against **copies** of the SQLite database
 and a normalized cursor file containing an integer `event_seq` from the copied
 database. The preflight reports counts and can compare a second snapshot.
 Equal counts do not prove row-level parity or authorize a cutover. Legacy
-per-route byte offsets still require preservation and separate validation.
+per-route byte offsets are checked separately with an operator-provided
+manifest mapping each route UUID to the byte size of its corresponding copied
+source file. The checker never opens file paths in the old state. Missing sources,
+unexpected routes and unconfirmed acknowledgements block a successful rehearsal.
 
 ```text
 node packages/core/migration-preflight.cjs --source source.sqlite --cursor watermark.json --target target.sqlite --compare
+node packages/core/migration-preflight.cjs --legacy connector-state-copy.json --manifest source-byte-counts.json
 ```
 
 Перед переключением сохранить конфигурацию, очереди, историю и смещения.
@@ -33,5 +37,7 @@ node packages/core/migration-preflight.cjs --source source.sqlite --cursor water
 
 Предварительная проверка сравнивает счётчики в копиях SQLite и проверяет
 нормализованную позицию `event_seq`. Совпадение счётчиков не подтверждает
-полное совпадение записей. Побайтовые позиции чтения старого коннектора
-переносятся и проверяются отдельно.
+полное совпадение записей. В режиме `--legacy` побайтовые позиции старого
+коннектора проверяются по отдельному списку размеров файлов. В список вносятся
+UUID маршрутов и размеры копий журналов. Пути из старого состояния не открываются.
+Отсутствующие журналы и неподтверждённые операции требуют сверки перед переходом.
