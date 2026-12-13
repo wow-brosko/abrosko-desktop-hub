@@ -1,0 +1,12 @@
+{
+  "name": "abrosko-desktop-hub",
+  "version": "0.1.0-prealpha.1",
+  "private": true,
+  "description": "Windows workspace with a local Hub runtime and optional integrations",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

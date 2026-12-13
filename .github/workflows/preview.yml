@@ -1,0 +1,36 @@
+name: Build Windows preview
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - run: node scripts/audit-public-tree.mjs
+      - run: npm test
+      - run: powershell.exe -NoProfile -File packaging/windows/Test-WindowsPackaging.ps1
+      - run: powershell.exe -NoProfile -File packaging/windows/Build-Windows.ps1
+      - name: Prepare preview bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts/preview-package | Out-Null
+          Copy-Item -LiteralPath dist/windows/ABroskoDesktopHub.exe, dist/windows/ConsoleFreeRunner.exe, dist/windows/start-hub-connector.ps1, dist/windows/manifest.json -Destination artifacts/preview-package
+          Copy-Item -LiteralPath packaging/windows/Install-Windows.ps1 -Destination artifacts
+          Compress-Archive -LiteralPath artifacts/preview-package, artifacts/Install-Windows.ps1 -DestinationPath artifacts/abrosko-desktop-hub-preview.zip
+          $digest = (Get-FileHash -LiteralPath artifacts/abrosko-desktop-hub-preview.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath artifacts/abrosko-desktop-hub-preview.zip.sha256 -Value "$digest  abrosko-desktop-hub-preview.zip" -Encoding ASCII
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: abrosko-desktop-hub-windows-preview
+          path: |
+            artifacts/abrosko-desktop-hub-preview.zip
+            artifacts/abrosko-desktop-hub-preview.zip.sha256
+          if-no-files-found: error
+          retention-days: 7

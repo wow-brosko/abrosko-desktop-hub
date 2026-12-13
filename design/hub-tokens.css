@@ -1,0 +1,128 @@
+/* Unified Windows Hub — design tokens (first pass, Telegram и автоматизация).
+   Technology-neutral: every value here maps 1:1 to a native resource dictionary later.
+   Rules: one neutral cool ground, one accent hue used on data/selection/focus only,
+   near-black primary action, status colour only on status. All text tiers hold 4.5:1
+   on the surface they sit on (computed by hand, not yet measured in a browser). */
+
+:root {
+  color-scheme: light;
+
+  /* type: system faces only — no remote fonts, Windows 10 ships Segoe UI */
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Noto Sans", Arial, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, "Courier New", monospace;
+  --fs-title: 20px;   /* h1 */
+  --fs-lead: 16px;    /* the effective-rule sentence */
+  --fs-section: 15px; /* h2 */
+  --fs-body: 14px;
+  --fs-small: 12px;
+  --fs-figure: 20px;  /* countdown */
+  --lh-body: 20px;
+  --lh-small: 16px;
+
+  /* surfaces */
+  --ground: #f2f4f7;
+  --surface: #ffffff;
+  --raised: #f5f7f9;
+  --active: #e6e9ed;
+
+  /* lines: panel edge, row rule, button edge, input/switch edge (3:1 non-text contrast) */
+  --border: #e1e4e8;
+  --rule: #eceef1;
+  --control: #c9ced5;
+  --control-strong: #7d848d;
+
+  /* text tiers */
+  --text: #14171a;
+  --muted: #555b63;
+  --faint: #666c74;
+
+  /* accent: data, selection, focus */
+  --accent: #1b6c80;
+  --accent-soft: #e3f1f4;
+  --accent-ink: #0f4c5b;
+  --focus: #1b6c80;
+
+  /* primary action */
+  --primary: #1d2023;
+  --primary-ink: #ffffff;
+
+  /* status */
+  --positive: #1e7b4f;
+  --negative: #c4242a;
+  --warning: #92400e;
+  --pill-pos-bg: #dcfae5;     --pill-pos-ink: #04250e;
+  --pill-neg-bg: #ffedea;     --pill-neg-ink: #831c1e;
+  --pill-warn-bg: #fff4d6;    --pill-warn-ink: #7a3a0b;
+  --pill-neutral-bg: #e9ecef; --pill-neutral-ink: #33383d;
+  --pill-info-bg: #e3f1f4;    --pill-info-ink: #0f4c5b;
+  --notice-warn-border: #f0d48a;
+  --notice-neg-border: #f3b9b3;
+
+  /* floating layers only */
+  --shadow-float: 0 12px 32px rgba(15, 20, 25, 0.18);
+  --scrim: rgba(12, 14, 17, 0.45);
+
+  /* space: 4px base */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
+  --gap: 12px;
+  --card-pad: 16px;
+  --pad: 24px;
+
+  /* shape */
+  --radius-card: 8px;
+  --radius-control: 6px;
+  --radius-chip: 4px;
+
+  /* compact controls: pointer targets stay >= 24x24 CSS px (WCAG 2.2 AA) */
+  --control-h: 32px;
+  --control-h-sm: 28px;
+  --row-h: 40px;
+  --nav-w: 240px;     /* fits the longest label, «Telegram и автоматизация», at semibold on one line */
+  --nav-rail-w: 56px;
+
+  /* motion: feedback only */
+  --t-fast: 120ms;
+  --t-ui: 180ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* dark: cool true-neutral near-black, elevation by lightness, no navy/slate */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --ground: #0c0d0f;
+  --surface: #15171a;
+  --raised: #1d2024;
+  --active: #24282d;
+
+  --border: #24272b;
+  --rule: #1c1f22;
+  --control: #4a4f56;
+  --control-strong: #7b828b;
+
+  --text: #f2f4f6;
+  --muted: #b3b8be;
+  --faint: #9299a1;
+
+  --accent: #5fbcd2;
+  --accent-soft: #12292f;
+  --accent-ink: #8fd3e3;
+  --focus: #5fbcd2;
+
+  --primary: #f2f4f6;
+  --primary-ink: #0c0d0f;
+
+  --positive: #4cc38a;
+  --negative: #ee6a75;
+  --warning: #e5a93b;
+  --pill-pos-bg: #14291e;     --pill-pos-ink: #6fd3a0;
+  --pill-neg-bg: #2e181c;     --pill-neg-ink: #f08a93;
+  --pill-warn-bg: #2b2414;    --pill-warn-ink: #e5a93b;
+  --pill-neutral-bg: #24282d; --pill-neutral-ink: #d5d9dd;
+  --pill-info-bg: #12292f;    --pill-info-ink: #8fd3e3;
+  --notice-warn-border: #4a3c17;
+  --notice-neg-border: #5a2a30;
+
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --scrim: rgba(0, 0, 0, 0.6);
+}
