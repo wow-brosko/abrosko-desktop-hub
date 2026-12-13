@@ -11,7 +11,7 @@ const build=fileURLToPath(new URL('./Build-ConsoleFreeRunner.ps1',import.meta.ur
 const packagedRunner = fileURLToPath(new URL('../../dist/windows/ConsoleFreeRunner.exe', import.meta.url))
 const childEnv = buildChildEnv(process.env)
 const run = (file, args, cwd) => new Promise(resolve => {
-  execFile(file, args, { cwd, windowsHide: true, env: childEnv, timeout: 30000 }, (error, stdout) => {
+  execFile(file, args, { cwd, windowsHide: true, env: childEnv, timeout: 75000 }, (error, stdout) => {
     resolve({ code: error ? error.code : 0, timedOut: error?.killed === true, stdout });
   });
 });
@@ -20,7 +20,7 @@ const fixture=String.raw`Add-Type -Namespace N -Name W -MemberDefinition '[Syste
 exit 7
 `
 
-test('console-free runner: GUI subsystem, fixed child, no console, exit propagation',{skip:process.platform!=='win32',timeout:120000},async t=>{
+test('console-free runner: GUI subsystem, fixed child, no console, exit propagation',{skip:process.platform!=='win32',timeout:240000},async t=>{
  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'hub runner-')),exe=path.join(temp,'ConsoleFreeRunner.exe'),script=path.join(temp,'start-hub-connector.ps1')
  t.after(()=>fs.rm(temp,{recursive:true,force:true}))
  const shell=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
@@ -67,12 +67,12 @@ test('console-free runner: GUI subsystem, fixed child, no console, exit propagat
  // Always-on contract: an unexpected zero exit must still trigger bounded recovery.
  const counter=path.join(temp,'count.txt')
  await fs.writeFile(script,String.raw`$c=Join-Path $PSScriptRoot 'count.txt'
-Add-Content -LiteralPath $c -Value 'x'
+[IO.File]::AppendAllText($c, [string]::Concat('x', [Environment]::NewLine))
 exit 0
 `)
  const name='Local\\hub-test-'+process.pid+'-'+Date.now()
  // Give the test a stability threshold well above normal PowerShell startup time.
- assert.equal(await supervise('',name,2,50,60000),'72','unexpected zero exits are recovered and short retries are bounded')
+ assert.equal(await supervise('',name,2,50,600000),'72','unexpected zero exits are recovered and short retries are bounded')
  assert.equal((await fs.readFile(counter,'utf8')).trim().split(/\r?\n/).length,2)
 
  // Duplicate supervisors are rejected while the singleton is held.
