@@ -24,5 +24,6 @@ bridge-route.json
 bridge-route.json.bak
 bridge-route.json.tmp-*
 connector.json
+automation.json
 source-byte-counts.json
 *.sqlite.enrolled

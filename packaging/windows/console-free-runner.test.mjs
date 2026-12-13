@@ -5,9 +5,11 @@ import path from 'node:path'
 import os from 'node:os'
 import {execFile} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
+import {buildChildEnv} from '../../packages/runtime/child-env.cjs'
 
 const build=fileURLToPath(new URL('./Build-ConsoleFreeRunner.ps1',import.meta.url))
-const run=(file,args=[])=>new Promise(resolve=>execFile(file,args,{windowsHide:true},(error,stdout,stderr)=>resolve({code:error?error.code:0,stdout,stderr})))
+const childEnv = buildChildEnv(process.env)
+const run=(file,args=[])=>new Promise(resolve=>execFile(file,args,{windowsHide:true,env:childEnv},(error,stdout,stderr)=>resolve({code:error?error.code:0,stdout,stderr})))
 const fixture=String.raw`Add-Type -Namespace N -Name W -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();'
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'report.txt'),[string][int64][N.W]::GetConsoleWindow()+'|'+(Get-Location).Path)
 exit 7
@@ -28,7 +30,7 @@ test('console-free runner: GUI subsystem, fixed child, no console, exit propagat
  const call=async(expr,cwd)=>{
   const harness=path.join(harnessDir,'h'+Math.random().toString(36).slice(2)+'.ps1')
   await fs.writeFile(harness,`$a=[Reflection.Assembly]::LoadFile('${exe.replace(/'/g,"''")}');$t=$a.GetType('ConsoleFreeRunner');${expr}`)
-  return new Promise(resolve=>execFile(shell,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',harness],{cwd:cwd||harnessDir,windowsHide:true},(error,stdout)=>resolve(stdout.trim().split(/\r?\n/).pop())))
+  return new Promise(resolve=>execFile(shell,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',harness],{cwd:cwd||harnessDir,windowsHide:true,env:childEnv},(error,stdout)=>resolve(stdout.trim().split(/\r?\n/).pop())))
  }
  const harnessDir=await fs.mkdtemp(path.join(os.tmpdir(),'hub runner h-'));t.after(()=>fs.rm(harnessDir,{recursive:true,force:true}))
  const runOnce=(args,cwd)=>call(`[Console]::Out.WriteLine($t.GetMethod('Run').Invoke($null,@([string[]]@(${args}),'${temp.replace(/'/g,"''")}')))`,cwd)

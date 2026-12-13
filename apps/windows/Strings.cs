@@ -449,8 +449,9 @@ namespace ABrosko.DesktopHub
             { "route.open", "Настроить локальный маршрут..." },
             { "route.title", "Маршрут Telegram и Codex" },
             { "route.intro", "Изменяется только bridge-route.json в папке настроек Hub; ничего не запускается и не отправляется. Ключи маршрутов и ссылка на токен берутся из сохранённых разделов «Маршрут Telegram» и «Маршрут Codex»; сам токен здесь не вводится и не читается. Регистрация и база состояния не изменяются. У зарегистрированного маршрута чат, пользователь и сессия остаются прежними: для другого маршрута нужен отдельный каталог состояния." },
-            { "route.tgKey", "Ключ маршрута Telegram (сохранён)" },
-            { "route.cxKey", "Ключ маршрута Codex (сохранён)" },
+            // Shown above a one-third-width field of the route dialog: keep these three short.
+            { "route.tgKey", "Ключ Telegram (сохранён)" },
+            { "route.cxKey", "Ключ Codex (сохранён)" },
             { "route.ref", "Ссылка на токен (сохранена)" },
             { "route.notSet", "Не задано" },
             { "route.chat", "ID чата Telegram" },

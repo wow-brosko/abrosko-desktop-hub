@@ -69,8 +69,12 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'start-hub-connector.ps1') -Dest
 # 3b) Deterministic bundled runtime (explicit module allowlist; fails if any module is missing). No downloads.
 $nodeCmd = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $nodeCmd) { throw 'node.exe is required at build time to bundle hub-runtime.cjs.' }
-& $nodeCmd.Source (Join-Path $repo 'scripts\build-hub-runtime.mjs') --out (Join-Path $OutputDir 'hub-runtime.cjs')
-if ($LASTEXITCODE -ne 0) { throw 'hub-runtime.cjs bundling failed.' }
+# Node gets an explicit build environment (no credentials, no NODE_OPTIONS/NODE_PATH/proxy/npm variables); the
+# parent's own environment is not modified. Output is limited to the script's own fixed "hub-runtime:" messages.
+. (Join-Path $PSScriptRoot 'BuildNodeEnvironment.ps1')
+$buildOut = Join-Path $OutputDir 'hub-runtime.cjs'
+$nodeResult = Invoke-HardenedNode -NodePath $nodeCmd.Source -Arguments @((Join-Path $repo 'scripts\build-hub-runtime.mjs'), '--out', $buildOut) -Source ([Environment]::GetEnvironmentVariables())
+if ($nodeResult.ExitCode -ne 0) { throw ('hub-runtime.cjs bundling failed. ' + $nodeResult.Diagnostic) }
 
 # 4) Hash manifest
 $files = foreach ($name in 'ABroskoDesktopHub.exe','ConsoleFreeRunner.exe','start-hub-connector.ps1','hub-runtime.cjs') {

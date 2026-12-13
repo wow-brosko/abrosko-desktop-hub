@@ -283,6 +283,84 @@ internal static class GatewayDiagnosis
     }
 }
 
+// Explicit child environments for the two outward launches. Pure functions over a given dictionary (never process state),
+// so they are testable with synthetic data. No Telegram/worker credential, proxy, tool-selection or token variable is ever
+// included: SSH authenticates with the user's own ssh config, keys and Windows agent pipe, not with environment secrets.
+internal static class GatewayLaunchEnvironment
+{
+    // OS values OpenSSH for Windows needs to find the user profile (.ssh, config, known_hosts), temp files, and its own DLLs.
+    // SSH_AUTH_SOCK is an agent location (a path, not a secret) and is kept only if it looks like a plain path or pipe name.
+    internal static readonly string[] Ssh = new string[] {
+        "path", "pathext", "systemroot", "windir", "systemdrive", "comspec", "temp", "tmp",
+        "userprofile", "homedrive", "homepath", "home", "appdata", "localappdata", "programdata",
+        "username", "userdomain", "computername", "lang", "lc_all", "lc_ctype", "term", "ssh_auth_sock" };
+
+    // Browser activation helper (rundll32 url.dll) only needs the shell to resolve the default handler.
+    internal static readonly string[] Browser = new string[] {
+        "path", "pathext", "systemroot", "windir", "systemdrive", "comspec", "temp", "tmp",
+        "userprofile", "homedrive", "homepath", "appdata", "localappdata", "programdata",
+        "programfiles", "programfiles(x86)", "programw6432", "commonprogramfiles", "commonprogramfiles(x86)", "commonprogramw6432",
+        "username", "userdomain", "computername", "lang" };
+
+    private static readonly string[] Credential = new string[] {
+        @"\d{5,}:[A-Za-z0-9_-]{20,}", @"gh[pousr]_[A-Za-z0-9]{20,}", @"github_pat_[A-Za-z0-9_]{20,}",
+        @"sk-(?:proj-|ant-|svcacct-)?[A-Za-z0-9_-]{20,}", @"\bAKIA[0-9A-Z]{16}\b",
+        @"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", @"-----BEGIN [A-Z ]*PRIVATE KEY",
+        @"https?://[^/\s:@]+:[^/\s@]+@", @"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}" };
+
+    // Allowlisted names only, minus null/NUL values and credential-looking values.
+    internal static Dictionary<string, string> Build(IDictionary<string, string> source, string[] allow)
+    {
+        Dictionary<string, string> result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (KeyValuePair<string, string> pair in source)
+        {
+            if (pair.Value == null || pair.Key == null || pair.Key.Length == 0 || pair.Value.IndexOf('\0') >= 0) continue;
+            string name = pair.Key.ToLowerInvariant();
+            if (Array.IndexOf(allow, name) < 0) continue;
+            if (name == "ssh_auth_sock" && !System.Text.RegularExpressions.Regex.IsMatch(pair.Value, @"\A[A-Za-z0-9_.:\\/ -]{1,260}\z")) continue;
+            bool secret = false;
+            foreach (string pattern in Credential)
+                if (System.Text.RegularExpressions.Regex.IsMatch(pair.Value, pattern)) { secret = true; break; }
+            if (!secret) result[pair.Key] = pair.Value;
+        }
+        return result;
+    }
+
+    internal static Dictionary<string, string> Snapshot()
+    {
+        Dictionary<string, string> copy = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
+            if (e.Key is string && e.Value is string) copy[(string)e.Key] = (string)e.Value;
+        return copy;
+    }
+
+    // Replaces ONLY the child's block (ProcessStartInfo copy); this process's own environment is never modified.
+    internal static void Apply(ProcessStartInfo info, Dictionary<string, string> environment)
+    {
+        info.EnvironmentVariables.Clear();
+        foreach (KeyValuePair<string, string> pair in environment) info.EnvironmentVariables[pair.Key] = pair.Value;
+    }
+
+    // Only a plain loopback http URL reaches the shell helper.
+    internal static bool IsActivatable(Uri uri)
+    {
+        return uri != null && uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback && String.IsNullOrEmpty(uri.UserInfo) &&
+            uri.AbsoluteUri.IndexOfAny(new char[] { '"', ' ', '\t', '\r', '\n', '^', '&', '|', '<', '>' }) < 0;
+    }
+
+    internal static ProcessStartInfo BrowserStartInfo(Uri uri, Dictionary<string, string> source)
+    {
+        if (!IsActivatable(uri)) throw new InvalidOperationException("gateway_browser_uri");
+        string rundll = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "rundll32.exe");
+        ProcessStartInfo info = new ProcessStartInfo(rundll, "url.dll,FileProtocolHandler " + uri.AbsoluteUri)
+        {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory
+        };
+        Apply(info, Build(source, Browser));
+        return info;
+    }
+}
+
 internal sealed class OpenSshProcess : IGatewayProcess
 {
     private readonly Process process;
@@ -335,11 +413,19 @@ internal sealed class OpenSshProcess : IGatewayProcess
     // Starts exactly the given executable with the given pre-validated arguments. No shell is involved.
     internal static OpenSshProcess Start(string path, string arguments)
     {
+        return Start(path, arguments, GatewayLaunchEnvironment.Snapshot());
+    }
+
+    // Environment is an explicit allowlist (GatewayLaunchEnvironment.Ssh); stdout/stderr stay redirected, stdout is
+    // discarded and stderr is reduced to a fixed failure code by GatewayDiagnosis (raw lines are never kept).
+    internal static OpenSshProcess Start(string path, string arguments, Dictionary<string, string> source)
+    {
         ProcessStartInfo info = new ProcessStartInfo(path, arguments)
         {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
+        GatewayLaunchEnvironment.Apply(info, GatewayLaunchEnvironment.Build(source, GatewayLaunchEnvironment.Ssh));
         Process process = new Process();
         process.StartInfo = info;
         OpenSshProcess wrapper = new OpenSshProcess(process);
@@ -373,7 +459,11 @@ internal sealed class WindowsGatewaySystem : IGatewaySystem
 
     public void OpenBrowser(Uri uri)
     {
-        Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        // Default browser is preserved: rundll32 url.dll,FileProtocolHandler performs the same default-handler shell
+        // activation as ShellExecute, but from a helper whose environment is the explicit Browser allowlist, so the
+        // browser is not started with this process's full environment. Documented limit: a browser instance that is
+        // already running keeps its own environment.
+        using (Process helper = Process.Start(GatewayLaunchEnvironment.BrowserStartInfo(uri, GatewayLaunchEnvironment.Snapshot()))) { }
     }
 }
 

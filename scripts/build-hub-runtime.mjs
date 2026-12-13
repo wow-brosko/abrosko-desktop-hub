@@ -13,6 +13,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const ENTRY = 'packages/runtime/run.cjs';
 export const MODULES = [
   'packages/runtime/run.cjs',
+  'packages/runtime/child-env.cjs',
+  'packages/runtime/automation-runtime.cjs',
+  'packages/automation/automation-config.cjs',
+  'packages/automation/automation-scheduler.cjs',
+  'packages/automation/quota-observer.cjs',
+  'adapters/codex/rate-limit-probe.cjs',
   'packages/runtime/telegram-codex.cjs',
   'adapters/codex/app-server.cjs',
   'adapters/codex/connector-status.cjs',
@@ -92,7 +98,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     fs.writeFileSync(out, text, { encoding: 'utf8', flag: 'w' });
     console.log(`hub-runtime built: ${out} (${Buffer.byteLength(text)} bytes)`);
   } catch (e) {
-    console.error(e.message);
+    // Only our own fixed 'hub-runtime:' messages are shown; anything else (fs errors with paths) becomes a fixed text.
+    console.error(e && typeof e.message === 'string' && e.message.startsWith('hub-runtime: ') ? e.message : 'hub-runtime: build failed');
     process.exit(1);
   }
 }

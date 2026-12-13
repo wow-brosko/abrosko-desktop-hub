@@ -103,9 +103,23 @@ function Test-RouteFence([string]$settingsText, [string]$routeText) {
     if (-not $tg -or $tg.enabled -isnot [bool] -or $tg.enabled -ne $true) { return Bad 'telegram route is not enabled' }
     if (-not $cx -or $cx.enabled -isnot [bool] -or $cx.enabled -ne $true) { return Bad 'codex route is not enabled' }
     if ($tg.routeKey -isnot [string] -or $tg.routeKey -cnotmatch $key -or $cx.routeKey -isnot [string] -or $cx.routeKey -cnotmatch $key) { return Bad 'route keys invalid' }
-    if ($r.schemaVersion -isnot [int] -or $r.schemaVersion -ne 1) { return Bad 'route schemaVersion must be 1' }
+    if ($r.schemaVersion -isnot [int] -or @(1, 2) -notcontains $r.schemaVersion) { return Bad 'route schemaVersion must be 1 or 2' }
     if ($r.telegramRouteKey -cne $tg.routeKey -or $r.codexRouteKey -cne $cx.routeKey) { return Bad 'route keys do not match enrollment' }
-    if ($r.threadId -isnot [string] -or [string]::IsNullOrWhiteSpace($r.threadId)) { return Bad 'enrollment has no thread' }
+    if ($r.schemaVersion -eq 1) {
+        if ($r.threadId -isnot [string] -or [string]::IsNullOrWhiteSpace($r.threadId)) { return Bad 'enrollment has no thread' }
+    } else {
+        $items = $r.routes
+        $mixed = @($r.PSObject.Properties.Name | Where-Object { $_ -in 'threadId', 'chatId', 'userId' }).Count -gt 0
+        if ($mixed -or $items -isnot [array] -or $items.Count -lt 1 -or $items.Count -gt 8) { return Bad 'invalid route list' }
+        $chats = New-Object 'System.Collections.Generic.HashSet[long]'
+        $threads = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+        foreach ($route in $items) {
+            if (($route.chatId -isnot [int] -and $route.chatId -isnot [long]) -or $route.chatId -le 0 -or $route.chatId -gt 9007199254740991) { return Bad 'invalid chat ID' }
+            if (($route.userId -isnot [int] -and $route.userId -isnot [long]) -or $route.userId -le 0 -or $route.userId -gt 9007199254740991) { return Bad 'invalid user ID' }
+            if ($route.threadId -isnot [string] -or [string]::IsNullOrWhiteSpace($route.threadId) -or $route.threadId.Length -gt 256) { return Bad 'invalid thread ID' }
+            if (-not $chats.Add([long]$route.chatId) -or -not $threads.Add($route.threadId)) { return Bad 'duplicate route' }
+        }
+    }
     return [pscustomobject]@{ Ok = $true; Error = $null }
 }
 

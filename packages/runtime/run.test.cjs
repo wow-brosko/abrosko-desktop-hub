@@ -120,7 +120,10 @@ const refusals = [
   ['telegram key mismatch', { route: { telegramRouteKey: 'other' } }, 'route_mismatch'],
   ['codex key mismatch', { route: { codexRouteKey: 'CX-MAIN' } }, 'route_mismatch'],
   ['route missing', { route: null }, 'file_missing'],
-  ['route schema', { route: { schemaVersion: 2 } }, 'route_schema'],
+  ['route schema', { route: { schemaVersion: 99 } }, 'route_schema'],
+  ['mixed route schemas', { route: { schemaVersion: 2 } }, 'route_invalid'],
+  ['invalid execution mode', { route: { executionMode: 'unrestricted' } }, 'execution_mode_invalid'],
+  ['profile mode missing Codex home', { route: { executionMode: 'profile' } }, 'execution_mode_invalid'],
   ['negative chat', { route: { chatId: -5 } }, 'route_invalid'],
   ['relative codex path', { route: { codexPath: 'codex' } }, 'route_invalid'],
   ['relative workspace', { route: { workspacePath: 'ws' } }, 'route_invalid'],
@@ -188,6 +191,13 @@ test('codex adapter gets scrubbed env (no token, no telegram vars), dedicated ho
 test('childEnv drops values embedding the token', () => {
   const env = childEnv({ Path: `x${TOKEN}y`, TEMP: 'test-temp', HUB_UNRELATED_SECRET: 'synthetic secret' }, { tokenRef: 'T', token: TOKEN });
   assert.deepEqual(env, { TEMP: 'test-temp' });
+});
+
+test('childEnv drops generic credential-looking values and inherited CODEX_HOME (synthetic)', () => {
+  const env = childEnv({
+    TEMP: 'ok', TMP: 'v ghp_' + 'S'.repeat(36), HOME: 'https://u:' + 'synthpw@example.invalid/', CODEX_HOME: '/synthetic/inherited', T: TOKEN
+  }, { tokenRef: 'T', token: TOKEN });
+  assert.deepEqual(env, { TEMP: 'ok' });
 });
 
 test('missing workspace directory refuses before locks', async () => {

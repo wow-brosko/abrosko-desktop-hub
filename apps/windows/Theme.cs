@@ -32,7 +32,10 @@ namespace ABrosko.DesktopHub
         public const int ContentW = 680; // --content-w
 
         public static Palette P = Light();
-        public static float Scale = 1f;
+        // Device px per CSS px. Fonts are sized in points and follow the process DPI by themselves, so the px
+        // tokens have to follow the same DPI or text outgrows its boxes. A DPI-unaware process reports 96 (x1).
+        // Read once, before the first control is built (NavList is created by a field initializer).
+        public static float Scale = DeviceScale();
         public static bool HighContrast;
         // The method below is named Font (shared API), so the type is written out in full inside this class.
         private static readonly Dictionary<string, System.Drawing.Font> Fonts = new Dictionary<string, System.Drawing.Font>();
@@ -40,6 +43,22 @@ namespace ABrosko.DesktopHub
         public static int S(int px)
         {
             return (int)Math.Round(px * Scale);
+        }
+
+        private static float DeviceScale()
+        {
+            try
+            {
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    float s = g.DpiX / 96f;
+                    return s < 1f ? 1f : (s > 4f ? 4f : s);
+                }
+            }
+            catch (Exception)
+            {
+                return 1f;
+            }
         }
 
         // Point sizes scale with the process DPI, so CSS px map to pt at 96 dpi (x0.75).

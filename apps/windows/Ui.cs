@@ -3,6 +3,7 @@
 namespace ABrosko.DesktopHub
 {
     using System;
+    using System.Collections.Generic;
     using System.Drawing;
     using System.Drawing.Drawing2D;
     using System.Windows.Forms;
@@ -37,11 +38,20 @@ namespace ABrosko.DesktopHub
     // Scrollable page that can take keyboard focus, so pages without inputs can still be scrolled from the keyboard.
     internal sealed class ScrollPage : Panel
     {
+        // Set by PageBuilder: lays the page out again when the room for its column has changed.
+        internal Action Reflow;
+
         public ScrollPage()
         {
             SetStyle(ControlStyles.Selectable, true);
             TabStop = true;
             AccessibleRole = AccessibleRole.Pane;
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (Reflow != null) Reflow();
         }
 
         protected override bool IsInputKey(Keys keyData)
@@ -110,8 +120,10 @@ namespace ABrosko.DesktopHub
                     using (Pen pen = new Pen(ink)) g.DrawPath(pen, path);
                 }
             }
+            // The ellipsis only shows when a compact column made the chip narrower than its text.
             TextRenderer.DrawText(g, Text, Font, ClientRectangle, ink,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix
+                | TextFormatFlags.EndEllipsis);
         }
     }
 
@@ -248,20 +260,30 @@ namespace ABrosko.DesktopHub
         }
     }
 
-    // Top-down layout in a fixed readable column; all metrics are DPI-scaled tokens.
+    // Top-down layout in one readable column; all metrics are DPI-scaled tokens. The column is --content-w wide
+    // when there is room and narrows with a compact window, so a page at the minimum window size wraps its text
+    // instead of scrolling sideways. Every block registers a layout step; the steps are replayed, on the same
+    // controls, when the column width changes.
     internal sealed class PageBuilder
     {
         public readonly ScrollPage Page;
+        private readonly List<Action> steps = new List<Action>();
+        // Build-time state: where the next control is parented and how it is coloured.
         private Control host;
         private Color bg;
+        private int tab;
+        private Card card;
+        // Layout-time state, reset before every replay.
+        private int column;
         private int left;
         private int width;
         private int y;
-        private int tab;
         private int lastGap;
-        private Card card;
+        private bool reflowing;
         // Width of the key column in card rows; KeyPill and KeyValue share it so values line up.
         private const int KeyW = 240;
+        // Narrowest column; below it the page scrolls sideways rather than squeezing further.
+        private const int MinColumnW = 360;
 
         public PageBuilder()
         {
@@ -272,21 +294,63 @@ namespace ABrosko.DesktopHub
             Page.AutoScrollMargin = new Size(Theme.S(Theme.Pad), Theme.S(Theme.Pad));
             host = Page;
             bg = Theme.P.Ground;
-            left = Theme.S(Theme.Pad);
-            width = Theme.S(Theme.ContentW);
-            y = Theme.S(Theme.Pad);
+            column = Theme.S(Theme.ContentW);
+            Start();
+            Page.Reflow = Reflow;
         }
 
-        private void Place(Control c, int gapAfter)
+        private void Start()
         {
-            c.Location = new Point(left, y);
+            left = Theme.S(Theme.Pad);
+            width = column;
+            y = Theme.S(Theme.Pad);
+            lastGap = 0;
+        }
+
+        private void Step(Action layout)
+        {
+            steps.Add(layout);
+            layout();
+        }
+
+        private void Adopt(Control c)
+        {
             c.TabIndex = tab++;
             host.Controls.Add(c);
-            y += c.Height + gapAfter;
-            lastGap = gapAfter;
         }
 
-        private Label MakeLabel(string text, float px, bool strong, Color color, int w)
+        // Room is always kept for the vertical scrollbar, so its appearing cannot change the column width.
+        private static int ColumnFor(int pageWidth)
+        {
+            int room = pageWidth - 2 * Theme.S(Theme.Pad) - SystemInformation.VerticalScrollBarWidth;
+            return Math.Max(Theme.S(MinColumnW), Math.Min(Theme.S(Theme.ContentW), room));
+        }
+
+        private void Reflow()
+        {
+            if (reflowing || Page.Parent == null) return;
+            int target = ColumnFor(Page.Width);
+            if (target == column) return;
+            reflowing = true;
+            Point at = Page.AutoScrollPosition;
+            // Child locations are relative to the scrolled origin, so the steps run with the page at the top.
+            Page.AutoScrollPosition = Point.Empty;
+            Page.SuspendLayout();
+            try
+            {
+                column = target;
+                Start();
+                for (int i = 0; i < steps.Count; i++) steps[i]();
+            }
+            finally
+            {
+                Page.ResumeLayout(true);
+                Page.AutoScrollPosition = new Point(-at.X, -at.Y);
+                reflowing = false;
+            }
+        }
+
+        private Label MakeLabel(string text, float px, bool strong, Color color)
         {
             Label l = new Label();
             l.AutoSize = false;
@@ -295,17 +359,33 @@ namespace ABrosko.DesktopHub
             l.Font = Theme.Font(px, strong);
             l.ForeColor = color;
             l.BackColor = bg;
+            return l;
+        }
+
+        private static void Fit(Label l, int w)
+        {
             // Measured narrower than the label so the label's own text padding cannot add a clipped line.
-            Size m = TextRenderer.MeasureText(text, l.Font, new Size(Math.Max(1, w - Theme.S(10)), 100000),
+            Size m = TextRenderer.MeasureText(l.Text, l.Font, new Size(Math.Max(1, w - Theme.S(10)), 100000),
                 TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
             l.Size = new Size(w, m.Height + Theme.S(4));
-            return l;
+        }
+
+        private void PlaceAt(Control c, int gapAfter)
+        {
+            c.Location = new Point(left, y);
+            y += c.Height + gapAfter;
+            lastGap = gapAfter;
         }
 
         public Label AddText(string text, float px, bool strong, Color color, int gapAfter)
         {
-            Label l = MakeLabel(text, px, strong, color, width);
-            Place(l, gapAfter);
+            Label l = MakeLabel(text, px, strong, color);
+            Adopt(l);
+            Step(delegate
+            {
+                Fit(l, width);
+                PlaceAt(l, gapAfter);
+            });
             return l;
         }
 
@@ -319,7 +399,7 @@ namespace ABrosko.DesktopHub
         // A section heading always gets clear space above it, whatever block came before.
         public void Section(string text)
         {
-            y += Math.Max(0, Theme.S(20) - lastGap);
+            Step(delegate { y += Math.Max(0, Theme.S(20) - lastGap); });
             AddText(text, Theme.FsSection, true, Theme.P.Text, Theme.S(8));
         }
         public Label Body(string text) { return AddText(text, Theme.FsBody, false, Theme.P.Text, Theme.S(8)); }
@@ -327,33 +407,40 @@ namespace ABrosko.DesktopHub
 
         public void BeginCard()
         {
-            card = new Card();
-            card.BackColor = Theme.P.Ground;
-            card.Fill = Theme.P.Surface;
-            card.Edge = Theme.P.Border;
-            card.Radius = Theme.S(Theme.RadiusCard);
-            card.Location = new Point(left, y);
-            card.Width = width;
-            card.TabIndex = tab++;
-            Page.Controls.Add(card);
-            host = card;
+            Card c = new Card();
+            c.BackColor = Theme.P.Ground;
+            c.Fill = Theme.P.Surface;
+            c.Edge = Theme.P.Border;
+            c.Radius = Theme.S(Theme.RadiusCard);
+            c.TabIndex = tab++;
+            Page.Controls.Add(c);
+            card = c;
+            host = c;
             bg = Theme.P.Surface;
-            left = Theme.S(Theme.CardPad);
-            width = width - 2 * Theme.S(Theme.CardPad);
-            y = Theme.S(Theme.CardPad);
+            Step(delegate
+            {
+                c.Location = new Point(left, y);
+                c.Width = width;
+                left = Theme.S(Theme.CardPad);
+                width = width - 2 * Theme.S(Theme.CardPad);
+                y = Theme.S(Theme.CardPad);
+            });
         }
 
         public void EndCard()
         {
-            card.Height = y + Theme.S(8);
-            int bottom = card.Bottom;
+            Card c = card;
+            card = null;
             host = Page;
             bg = Theme.P.Ground;
-            left = Theme.S(Theme.Pad);
-            width = Theme.S(Theme.ContentW);
-            y = bottom + Theme.S(Theme.Gap);
-            lastGap = Theme.S(Theme.Gap);
-            card = null;
+            Step(delegate
+            {
+                c.Height = y + Theme.S(8);
+                left = Theme.S(Theme.Pad);
+                width = column;
+                y = c.Bottom + Theme.S(Theme.Gap);
+                lastGap = Theme.S(Theme.Gap);
+            });
         }
 
         // kind: "info", "warn" or "neg". The message text itself states the condition.
@@ -367,26 +454,50 @@ namespace ABrosko.DesktopHub
             card.Fill = fill;
             card.Edge = edge;
             bg = fill;
-            y = Theme.S(12);
+            Step(delegate { y = Theme.S(12); });
             AddText(text, Theme.FsBody, false, ink, Theme.S(4));
             EndCard();
         }
 
+        // Controls side by side, centred on a common line. Text inputs wider than the column are narrowed to it,
+        // and a control that does not fit beside the previous one starts a new line.
         public void Row(int gapAfter, params Control[] cs)
         {
-            int x = left;
-            int h = 0;
-            for (int i = 0; i < cs.Length; i++) h = Math.Max(h, cs[i].Height);
+            int[] natural = new int[cs.Length];
             for (int i = 0; i < cs.Length; i++)
             {
-                Control c = cs[i];
-                c.Location = new Point(x, y + (h - c.Height) / 2);
-                c.TabIndex = tab++;
-                host.Controls.Add(c);
-                x += c.Width + Theme.S(8);
+                natural[i] = cs[i].Width;
+                Adopt(cs[i]);
             }
-            y += h + gapAfter;
-            lastGap = gapAfter;
+            Step(delegate
+            {
+                int space = Theme.S(8);
+                int i = 0;
+                while (i < cs.Length)
+                {
+                    int x = left, h = 0, end = i;
+                    while (end < cs.Length)
+                    {
+                        Control c = cs[end];
+                        if (c is TextBoxBase || c is ComboBox) c.Width = Math.Min(natural[end], width);
+                        if (end > i && x + c.Width > left + width) break;
+                        x += c.Width + space;
+                        h = Math.Max(h, c.Height);
+                        end++;
+                    }
+                    x = left;
+                    for (int k = i; k < end; k++)
+                    {
+                        cs[k].Location = new Point(x, y + (h - cs[k].Height) / 2);
+                        x += cs[k].Width + space;
+                    }
+                    y += h;
+                    i = end;
+                    if (i < cs.Length) y += space;
+                }
+                y += gapAfter;
+                lastGap = gapAfter;
+            });
         }
 
         // Visible label, then the input (cs[0]) with optional companions, then an optional hint.
@@ -409,57 +520,85 @@ namespace ABrosko.DesktopHub
             c.ForeColor = Theme.P.Text;
             c.BackColor = bg;
             c.AutoSize = false;
-            Size m = TextRenderer.MeasureText(text, c.Font);
-            c.Size = new Size(Math.Min(width, m.Width + Theme.S(32)), Theme.S(28));
             c.AccessibleName = text;
-            Place(c, Theme.S(6));
+            int box = Theme.S(32);
+            int natural = TextRenderer.MeasureText(text, c.Font).Width + box;
+            Adopt(c);
+            Step(delegate
+            {
+                int h = Theme.S(28);
+                if (natural > width)
+                {
+                    // The caption wraps in a compact column instead of being cut off.
+                    Size wrapped = TextRenderer.MeasureText(text, c.Font, new Size(Math.Max(1, width - box), 100000),
+                        TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                    h = Math.Max(h, wrapped.Height + Theme.S(8));
+                }
+                c.Size = new Size(Math.Min(width, natural), h);
+                PlaceAt(c, Theme.S(6));
+            });
             return c;
+        }
+
+        // The key column gives way only when the value column would otherwise become too narrow to read.
+        private int KeyWidth()
+        {
+            int k = Theme.S(KeyW);
+            if (width - k - Theme.S(8) < Theme.S(160)) k = Math.Max(Theme.S(96), (width - Theme.S(8)) / 2);
+            return k;
         }
 
         public void KeyPill(string key, string value, string kind)
         {
-            Label k = new Label();
-            k.AutoSize = false;
-            k.UseMnemonic = false;
-            k.Text = key;
-            k.Font = Theme.Font(Theme.FsBody, false);
-            k.ForeColor = Theme.P.Muted;
-            k.BackColor = bg;
+            Label k = MakeLabel(key, Theme.FsBody, false, Theme.P.Muted);
+            k.AutoEllipsis = true;
             k.TextAlign = ContentAlignment.MiddleLeft;
-            k.Size = new Size(Theme.S(KeyW), Theme.S(24));
             Pill pill = new Pill(value, kind);
             pill.BackColor = bg;
             pill.AccessibleName = key + ": " + value;
-            Row(Theme.S(6), k, pill);
+            int natural = pill.Width;
+            Adopt(k);
+            Adopt(pill);
+            Step(delegate
+            {
+                int keyW = KeyWidth();
+                int h = Theme.S(24);
+                k.SetBounds(left, y, keyW, h);
+                pill.Width = Math.Min(natural, Math.Max(Theme.S(40), width - keyW - Theme.S(8)));
+                pill.Location = new Point(left + keyW + Theme.S(8), y + (h - pill.Height) / 2);
+                lastGap = Theme.S(6);
+                y += h + lastGap;
+            });
         }
 
         // Key on the left, value in the same column as KeyPill values; either side wraps if it has to.
         public void KeyValue(string key, string value)
         {
-            int keyW = Theme.S(KeyW);
-            int valueX = left + keyW + Theme.S(8);
-            Label k = MakeLabel(key, Theme.FsBody, false, Theme.P.Muted, keyW);
-            Label v = MakeLabel(value, Theme.FsBody, false, Theme.P.Text, Math.Max(Theme.S(80), width - keyW - Theme.S(8)));
-            k.Location = new Point(left, y);
-            v.Location = new Point(valueX, y);
-            k.TabIndex = tab++;
-            v.TabIndex = tab++;
-            host.Controls.Add(k);
-            host.Controls.Add(v);
-            lastGap = Theme.S(6);
-            y += Math.Max(Theme.S(24), Math.Max(k.Height, v.Height)) + lastGap;
+            Label k = MakeLabel(key, Theme.FsBody, false, Theme.P.Muted);
+            Label v = MakeLabel(value, Theme.FsBody, false, Theme.P.Text);
+            Adopt(k);
+            Adopt(v);
+            Step(delegate
+            {
+                int keyW = KeyWidth();
+                Fit(k, keyW);
+                Fit(v, Math.Max(Theme.S(80), width - keyW - Theme.S(8)));
+                k.Location = new Point(left, y);
+                v.Location = new Point(left + keyW + Theme.S(8), y);
+                lastGap = Theme.S(6);
+                y += Math.Max(Theme.S(24), Math.Max(k.Height, v.Height)) + lastGap;
+            });
         }
 
         public Label Status()
         {
-            Label l = new Label();
-            l.AutoSize = false;
-            l.UseMnemonic = false;
-            l.Font = Theme.Font(Theme.FsBody, false);
-            l.ForeColor = Theme.P.Muted;
-            l.BackColor = bg;
-            l.Size = new Size(width, Theme.S(44));
-            Place(l, Theme.S(4));
+            Label l = MakeLabel("", Theme.FsBody, false, Theme.P.Muted);
+            Adopt(l);
+            Step(delegate
+            {
+                l.Size = new Size(width, Theme.S(44));
+                PlaceAt(l, Theme.S(4));
+            });
             return l;
         }
     }

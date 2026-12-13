@@ -1,5 +1,5 @@
 'use strict';
-// Standalone entry point: one fixed Telegram <-> Codex route (first slice).
+// Standalone Telegram <-> Codex entry point with one bot and explicitly enrolled routes.
 //
 //   node run.cjs --state-dir <abs dir> [--enroll | --once]
 //
@@ -18,11 +18,13 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const childProcess = require('node:child_process');
 const { createStatusReporter } = require('../../adapters/codex/connector-status.cjs');
+const { buildChildEnv } = require('./child-env.cjs');
 
 const SETTINGS_FILE = 'settings.json';
 const ROUTE_FILE = 'bridge-route.json';
 const DB_FILE = 'telegram-codex.sqlite';
 const MAX_JSON_BYTES = 64 * 1024;
+const MAX_ROUTES = 8;
 const ROUTE_KEY = /^[A-Za-z0-9._:-]{1,100}$/;
 const TOKEN_REF = /^[A-Za-z_][A-Za-z0-9_.-]{0,47}$/;
 const DEFAULT_DELAYS = { pollMs: 2000, errorMs: 10000, pausedMs: 10000 };
@@ -39,7 +41,17 @@ function fail(code) {
   e.code = code;
   return e;
 }
-const safeCode = (e) => (e && typeof e.code === 'string' && /^[a-z0-9_]{1,40}$/.test(e.code) ? e.code : 'internal_error');
+const WORKER_ERROR_CODES = new Set([
+  'already_enrolled_or_state_lost', 'api_error', 'bad_bot', 'bad_codex', 'bad_file', 'bad_json',
+  'bad_offset', 'bad_response', 'bad_result', 'bad_route', 'bad_send', 'bad_token', 'closed',
+  'codex_disabled', 'config_changed', 'delivery_disabled', 'enrollment_required', 'execution_mode_invalid',
+  'fence_missing', 'file_invalid', 'file_missing', 'file_too_large', 'file_unreadable', 'http_4xx',
+  'http_error', 'internal_error', 'json_invalid', 'lock_unavailable', 'network', 'no_fetch',
+  'offset_invalid', 'route_invalid', 'route_key_invalid', 'route_mismatch', 'route_schema',
+  'settings_invalid', 'settings_schema', 'state_lost', 'telegram_disabled', 'token_missing',
+  'token_ref_invalid', 'too_large', 'usage', 'workspace_invalid'
+]);
+const safeCode = (e) => (WORKER_ERROR_CODES.has(e?.code) ? e.code : 'internal_error');
 const isPosId = (n) => Number.isSafeInteger(n) && n > 0;
 const isAbs = (p) => typeof p === 'string' && p.length > 0 && p.length <= 1024 && !p.includes('\0') && path.isAbsolute(p);
 
@@ -110,31 +122,56 @@ function loadConfig(stateDir, env) {
   if (typeof tg.tokenRef !== 'string' || !TOKEN_REF.test(tg.tokenRef)) throw fail('token_ref_invalid');
 
   const r = readJson(path.join(stateDir, ROUTE_FILE));
-  if (r.schemaVersion !== 1) throw fail('route_schema');
+  // schemaVersion 1: one fixed route (unchanged). schemaVersion 2: explicit opt-in list of private-chat routes
+  // sharing one bot, one codex executable/workspace; it needs its own fresh enrollment (see docs).
+  if (r.schemaVersion !== 1 && r.schemaVersion !== 2) throw fail('route_schema');
   if (r.telegramRouteKey !== tg.routeKey || r.codexRouteKey !== cx.routeKey) throw fail('route_mismatch');
-  if (!isPosId(r.chatId) || !isPosId(r.userId)) throw fail('route_invalid');
-  if (typeof r.threadId !== 'string' || !r.threadId.trim() || r.threadId.length > 256) throw fail('route_invalid');
+  const okThread = (t) => typeof t === 'string' && !!t.trim() && t.length <= 256;
+  let multi = null;
+  if (r.schemaVersion === 1) {
+    if (!isPosId(r.chatId) || !isPosId(r.userId)) throw fail('route_invalid');
+    if (!okThread(r.threadId)) throw fail('route_invalid');
+  } else {
+    if (r.chatId !== undefined || r.userId !== undefined || r.threadId !== undefined) throw fail('route_invalid');
+    if (!Array.isArray(r.routes) || r.routes.length < 1 || r.routes.length > MAX_ROUTES) throw fail('route_invalid');
+    multi = r.routes.map((x) => {
+      const o = obj(x);
+      if (!o || !isPosId(o.chatId) || !isPosId(o.userId) || !okThread(o.threadId)) throw fail('route_invalid');
+      return { chatId: o.chatId, userId: o.userId, threadId: o.threadId };
+    });
+    if (new Set(multi.map((x) => x.chatId)).size !== multi.length
+      || new Set(multi.map((x) => x.threadId)).size !== multi.length) throw fail('route_invalid');
+    multi.sort((a, b) => a.chatId - b.chatId || a.userId - b.userId || (a.threadId < b.threadId ? -1 : a.threadId > b.threadId ? 1 : 0));
+  }
   if (!isAbs(r.codexPath) || !isAbs(r.workspacePath) || (r.codexHome !== undefined && !isAbs(r.codexHome))) throw fail('route_invalid');
   // Settings' own codex home (if any) must not contradict the route's dedicated home.
   if (typeof cx.homePath === 'string' && cx.homePath && r.codexHome !== undefined
     && path.resolve(cx.homePath).toLowerCase() !== path.resolve(r.codexHome).toLowerCase()) throw fail('route_mismatch');
 
+  const codexHome = r.codexHome || (isAbs(cx.homePath) ? cx.homePath : undefined);
+  const executionMode = r.executionMode === undefined ? 'preview' : r.executionMode;
+  if ((executionMode !== 'preview' && executionMode !== 'profile') || (executionMode === 'profile' && !codexHome)) {
+    throw fail('execution_mode_invalid');
+  }
   const token = env && env[tg.tokenRef];
   if (typeof token !== 'string' || !/^\d{5,}:[A-Za-z0-9_-]{20,}$/.test(token)) throw fail('token_missing');
   return {
     tokenRef: tg.tokenRef,
     token,
     botId: token.slice(0, token.indexOf(':')),
-    route: { chatId: r.chatId, userId: r.userId, threadId: r.threadId, botId: token.slice(0, token.indexOf(':')) },
+    ...(multi
+      ? { routes: multi }
+      : { route: { chatId: r.chatId, userId: r.userId, threadId: r.threadId, botId: token.slice(0, token.indexOf(':')) } }),
     codexPath: r.codexPath,
-    codexHome: r.codexHome || (isAbs(cx.homePath) ? cx.homePath : undefined),
+    codexHome,
+    executionMode,
     workspacePath: r.workspacePath
   };
 }
 
 function fingerprint(c) {
   return crypto.createHash('sha256').update(JSON.stringify([
-    c.tokenRef, c.botId, c.route, c.codexPath, c.codexHome || null, c.workspacePath || null
+    c.tokenRef, c.botId, c.route === undefined ? c.routes : c.route, c.codexPath, c.codexHome || null, c.workspacePath || null, c.executionMode
   ])).digest('hex');
 }
 
@@ -162,17 +199,15 @@ async function acquireLocks(acquire, stateDir, botId) {
 }
 
 // ---------- codex child env ----------
+// Explicit allowlist (shared helper); the configured Telegram credential is dropped even when embedded in an
+// allowed value, as are generic credential-looking values. CODEX_HOME comes only from configuration.
 function childEnv(base, cfg) {
-  const out = {};
-  const ref = cfg.tokenRef.toLowerCase();
-  for (const [k, v] of Object.entries(base || {})) {
-    if (typeof v !== 'string') continue;
-    const name = k.toLowerCase();
-    if (!CODEX_SYSTEM_ENV.has(name) || name === ref || v.includes(cfg.token)) continue;
-    out[k] = v;
-  }
-  if (cfg.codexHome) out.CODEX_HOME = cfg.codexHome;
-  return out;
+  return buildChildEnv(base, {
+    allow: [...CODEX_SYSTEM_ENV],
+    excludeNames: [cfg.tokenRef],
+    secrets: [cfg.token],
+    codexHome: cfg.codexHome
+  });
 }
 
 function makeAdapter(cfg, deps) {
@@ -181,7 +216,10 @@ function makeAdapter(cfg, deps) {
   const baseSpawn = deps.spawn || childProcess.spawn;
   const spawn = (cmd, args, options) => baseSpawn(cmd, args, { ...options, cwd, env });
   const Adapter = deps.CodexAppServerAdapter || require('../../adapters/codex/app-server.cjs').CodexAppServerAdapter;
-  return new Adapter({ codexPath: cfg.codexPath, spawn, codexEnv: env, workspacePath: cwd });
+  return new Adapter({
+    codexPath: cfg.codexPath, spawn, codexEnv: env, codexHome: cfg.codexHome, workspacePath: cwd,
+    executionMode: cfg.executionMode, secrets: [cfg.token]
+  });
 }
 
 function defaultSleep(ms, signal) {
@@ -220,12 +258,17 @@ async function main(argv, deps = {}) {
   const acquire = deps.acquire || require('../../adapters/codex/single-instance.cjs').acquire;
 
   let release = null, bridge = null;
+  let autoRt = null;
+  let quotaCheck = null;
   const report = createStatusReporter({ dir: opts.stateDir });
   try {
     release = await acquireLocks(acquire, opts.stateDir, cfg.botId);
     const bot = createBot({ token: cfg.token, ...(deps.fetch ? { fetch: deps.fetch } : {}) });
     const codex = makeAdapter(cfg, { env, spawn: deps.spawn, CodexAppServerAdapter: deps.CodexAppServerAdapter });
-    bridge = createBridge({ file: path.join(opts.stateDir, DB_FILE), bot, codex, route: cfg.route, enroll: opts.enroll });
+    bridge = createBridge({
+      file: path.join(opts.stateDir, DB_FILE), bot, codex, enroll: opts.enroll,
+      ...(cfg.routes ? { routes: cfg.routes, botId: cfg.botId } : { route: cfg.route })
+    });
 
     if (opts.enroll) { await bridge.tick(); say('enrolled'); return 0; }
     if (opts.once) { await bridge.tick(); say('once_ok'); return 0; }
@@ -235,6 +278,32 @@ async function main(argv, deps = {}) {
     let last = 'running';
     say(last);
     const note = (s) => { if (s !== last) { last = s; say(s); } };
+    // Opt-in observational quota automation (docs/telegram-codex.md). Without <state-dir>/automation.json nothing
+    // below loads, opens or prints anything.
+    let autoLast = null;
+    const autoFile = path.join(opts.stateDir, 'automation.json');
+    const autoStep = async () => {
+      try {
+        if (!autoRt) {
+          if (!fs.existsSync(autoFile) && !fs.existsSync(path.join(opts.stateDir, 'automation.sqlite'))) return;
+          const { createAutomationRuntime } = require('./automation-runtime.cjs');
+          const routes = (cfg.routes || [cfg.route]).map((r) => ({ chatId: r.chatId, threadId: r.threadId }));
+          autoRt = createAutomationRuntime({
+            stateDir: opts.stateDir, routes, profileSeed: cfg.codexHome || null,
+            createRequest: () => {
+              if (!cfg.codexHome) throw fail('bad_codex'); // a dedicated profile home is required
+              const aenv = childEnv(env, cfg);
+              return require('../../adapters/codex/rate-limit-probe.cjs').createAppServerRequest({
+                codexPath: cfg.codexPath, codexHome: cfg.codexHome, codexEnv: aenv, allowLatestTurn: true,
+                spawn: (c, a, o) => (deps.spawn || childProcess.spawn)(c, a, { ...o, cwd: cfg.workspacePath, env: aenv })
+              });
+            }
+          });
+        }
+        const s = await autoRt.step();
+        if (s && s !== autoLast) { autoLast = s; say(s); }
+      } catch { if (autoLast !== 'automation_error') { autoLast = 'automation_error'; say('automation_error'); } }
+    };
     while (!(signal && signal.aborted)) {
       let delay = delays.pollMs;
       let now;
@@ -249,6 +318,7 @@ async function main(argv, deps = {}) {
       try { await bridge.tick(); report.pingOk(); note('running'); }
       catch (e) { report.pingFailed(); note(`retry ${safeCode(e)}`); delay = delays.errorMs; }
       report.tick();
+      if (!quotaCheck) quotaCheck = autoStep().finally(() => { quotaCheck = null; });
       await sleep(delay, signal);
     }
     say('stopped');
@@ -257,6 +327,8 @@ async function main(argv, deps = {}) {
     say(`error ${safeCode(e)}`);
     return 1;
   } finally {
+    if (quotaCheck) await quotaCheck;
+    if (autoRt) autoRt.close();
     if (bridge) { try { await bridge.close(); } catch { /* ignored */ } }
     if (release) { try { await release(); } catch { /* ignored */ } }
   }

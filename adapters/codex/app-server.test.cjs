@@ -46,6 +46,19 @@ test('happy path: protocol order, exact input, only agentMessage text', async ()
   assert.equal(h.closed(), 1);
 });
 
+test('profile mode preserves Codex policies and still denies requests for approval', async () => {
+  const approval = { id: 99, method: 'item/commandExecution/requestApproval', params: { threadId: T, turnId: U } };
+  const h = harness(happy((m, api) => {
+    api.emit(ok(m.id, { turn: { id: U } }));
+    api.emit(approval); api.emit(agent('done')); api.emit(done());
+  }), { executionMode: 'profile' });
+  await h.adapter.runTurn({ threadId: T, text: 'sample' });
+  const start = h.sent.find(m => m.method === 'turn/start');
+  assert.equal(Object.hasOwn(start.params, 'sandboxPolicy'), false);
+  assert.equal(Object.hasOwn(start.params, 'approvalPolicy'), false);
+  assert.deepEqual(h.sent.find(m => m.id === approval.id), { id: 99, result: { decision: 'decline' } });
+});
+
 test('notifications preceding the turn/start response are honored', async () => {
   const h = harness(happy((m, api) => {
     api.emitNow(agent('early')); api.emitNow(done());
@@ -151,6 +164,56 @@ test('default spawn: absolute path, fixed args, no shell, no secrets in errors',
   assert.equal(call.file, exe);
   assert.deepEqual(call.args, ['app-server']);
   assert.equal(call.opts.shell, false);
-  assert.equal(call.opts.env, process.env);
+  assert.notEqual(call.opts.env, process.env);
   assert.equal(call.opts.stdio[2], 'ignore');
+});
+
+test('direct adapter uses the same fixed allowlist for a supplied environment', async () => {
+  const exe = path.resolve(path.sep, 'synthetic', 'codex.exe');
+  let env;
+  const spawn = (_exe, _args, opts) => {
+    env = opts.env;
+    throw new Error('test spawn refused');
+  };
+  const adapter = new CodexAppServerAdapter({ codexPath: exe, spawn, codexEnv: { PATH: 'synthetic-bin', OTHER_SECRET: 'synthetic', CODEX_HOME: path.dirname(exe) } });
+  await assert.rejects(adapter.runTurn({ threadId: 'sandbox-thread', text: 'sample' }), { code: 'codex_spawn_failed' });
+  assert.deepEqual(env, { PATH: 'synthetic-bin' });
+});
+
+test('default launch env is an allowlist: no full process.env, CODEX_HOME only from config, credentials filtered', async () => {
+  const SENT = 'SYNTHETIC_PARENT_SENTINEL';
+  const names = ['HUB_SYNTHETIC_SECRET', 'CODEX_HOME', 'TMP', 'LANG'];
+  const saved = names.map(name => process.env[name]);
+  process.env.HUB_SYNTHETIC_SECRET = SENT;
+  process.env.CODEX_HOME = path.resolve(path.sep, 'synthetic', 'inherited-home');
+  process.env.TMP = 'x ghp_' + 'S'.repeat(36);
+  process.env.LANG = 'C';
+  try {
+    const home = path.resolve(path.sep, 'synthetic', 'dedicated-home');
+    let env;
+    const spawn = (f, a, o) => { env = o.env; const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stdin = new EventEmitter(); c.stdin.write = () => {}; c.stdin.end = () => {}; c.kill = () => {}; return c; };
+    const exe = path.resolve(path.sep, 'synthetic', 'codex.exe');
+    const a = new CodexAppServerAdapter({ codexPath: exe, codexHome: home, spawn, timeoutMs: 50 });
+    await a.runTurn({ threadId: T, text: 'hi' }).catch(() => {});
+    assert.equal(env.HUB_SYNTHETIC_SECRET, undefined);
+    assert.equal(env.TMP, undefined);
+    assert.equal(env.LANG, 'C');
+    assert.equal(env.CODEX_HOME, home);
+    const b = new CodexAppServerAdapter({ codexPath: exe, spawn, timeoutMs: 50 });
+    await b.runTurn({ threadId: T, text: 'hi' }).catch(() => {});
+    assert.equal(env.CODEX_HOME, undefined);
+  } finally {
+    for (const [i, name] of names.entries()) {
+      if (saved[i] === undefined) delete process.env[name];
+      else process.env[name] = saved[i];
+    }
+  }
+});
+
+test('spawn failure surfaces only a fixed code, never the thrown detail', async () => {
+  const SENT = 'SYNTHETIC_ERR_SENTINEL';
+  const a = new CodexAppServerAdapter({ codexPath: path.resolve(path.sep, 'x', 'codex.exe'), spawn: () => { throw new Error(SENT); } });
+  const e = await a.runTurn({ threadId: T, text: 'hi' }).catch(x => x);
+  assert.equal(e.code, 'codex_spawn_failed');
+  assert.ok(!JSON.stringify(e).includes(SENT) && !String(e.stack).includes(SENT));
 });

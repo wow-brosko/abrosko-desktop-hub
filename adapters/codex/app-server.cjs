@@ -11,6 +11,7 @@
 const nodePath = require('node:path');
 const childProcess = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
+const { buildChildEnv } = require('../../packages/runtime/child-env.cjs');
 
 // phase: 'before_start' (nothing sent), 'start_unconfirmed' (turn/start sent, no acceptance: ambiguous),
 // 'accepted' (turn/start response matched), 'observed' (matched-turn notification seen).
@@ -32,8 +33,10 @@ const APPROVAL_DECLINE = {
 };
 
 // Default channel: JSONL framing over a spawned child's stdio. stderr is discarded (may hold logs).
-function createStdioChannel({ spawn, codexPath, maxLineBytes, codexEnv = process.env }) {
-  const child = spawn(codexPath, ['app-server'], { shell: false, stdio: ['pipe', 'pipe', 'ignore'], env: codexEnv, windowsHide: true });
+// Only approved system values and the explicitly configured Codex home reach the child.
+function createStdioChannel({ spawn, codexPath, maxLineBytes, codexEnv, codexHome, secrets }) {
+  const env = buildChildEnv(codexEnv ?? process.env, { codexHome, secrets });
+  const child = spawn(codexPath, ['app-server'], { shell: false, stdio: ['pipe', 'pipe', 'ignore'], env, windowsHide: true });
   let onMessage = () => {}, onClose = () => {}, closed = false, buf = '';
   const decoder = new StringDecoder('utf8');
   const fail = () => { if (!closed) { closed = true; onClose(); } };
@@ -64,18 +67,22 @@ function createStdioChannel({ spawn, codexPath, maxLineBytes, codexEnv = process
 
 class CodexAppServerAdapter {
   // channelFactory() -> { setHandlers({onMessage,onClose}), send(obj), close() } (injectable for tests)
-  constructor({ codexPath, codexEnv, workspacePath, spawn = childProcess.spawn, channelFactory, clientInfo, ...limits } = {}) {
+  constructor({ codexPath, codexEnv, codexHome, secrets, workspacePath, executionMode = 'preview', spawn = childProcess.spawn, channelFactory, clientInfo, ...limits } = {}) {
     if (!channelFactory && (typeof codexPath !== 'string' || !nodePath.isAbsolute(codexPath) || codexPath.includes('\0'))) {
       throw new CodexAppServerError('codex_path_invalid', 'before_start');
     }
     if (workspacePath !== undefined && (typeof workspacePath !== 'string' || !nodePath.isAbsolute(workspacePath) || workspacePath.includes('\0'))) {
       throw new CodexAppServerError('codex_workspace_invalid', 'before_start');
     }
+    if (executionMode !== 'preview' && executionMode !== 'profile') {
+      throw new CodexAppServerError('codex_execution_mode_invalid', 'before_start');
+    }
     this.workspacePath = workspacePath;
+    this.executionMode = executionMode;
     this.limits = { ...DEFAULTS };
     for (const k of Object.keys(DEFAULTS)) if (Number.isFinite(limits[k]) && limits[k] > 0) this.limits[k] = limits[k];
     this.clientInfo = { name: 'abrosko_desktop_hub', title: 'Abrosko Desktop Hub', version: '1', ...(clientInfo || {}) };
-    this.channelFactory = channelFactory || (() => createStdioChannel({ spawn, codexPath, codexEnv, maxLineBytes: this.limits.maxLineBytes }));
+    this.channelFactory = channelFactory || (() => createStdioChannel({ spawn, codexPath, codexEnv, codexHome, secrets, maxLineBytes: this.limits.maxLineBytes }));
   }
 
   async runTurn({ threadId, text } = {}) {
@@ -84,6 +91,7 @@ class CodexAppServerAdapter {
     if (typeof text !== 'string' || !text || Buffer.byteLength(text) > L.maxInputBytes) throw new CodexAppServerError('codex_input_invalid', 'before_start');
 
     let channel;
+    // Any factory/spawn failure (including sync throws carrying paths or env detail) maps to a fixed code.
     try { channel = this.channelFactory(); } catch { throw new CodexAppServerError('codex_spawn_failed', 'before_start'); }
 
     return new Promise((resolve, reject) => {
@@ -180,7 +188,9 @@ class CodexAppServerAdapter {
         startSent = true;
         const started = await request('turn/start', {
           threadId, input: [{ type: 'text', text, text_elements: [] }],
-          approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false },
+          ...(this.executionMode === 'preview' ? {
+            approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false },
+          } : {}),
           ...(this.workspacePath ? { cwd: this.workspacePath } : {}),
         });
         if (!started.turn || typeof started.turn.id !== 'string' || !started.turn.id) return done('codex_turn_mismatch');

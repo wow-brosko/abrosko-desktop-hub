@@ -58,6 +58,9 @@ foreach ($bad in @('{"schema":1,"runtime":"packaged","mode":"once"}', '{"schema"
 $settings = '{"schemaVersion":1,"delivery":{"enabled":true},"routes":{"telegram":{"enabled":true,"routeKey":"tg-1"},"codex":{"enabled":true,"routeKey":"cx-1"}}}'
 $route = '{"schemaVersion":1,"telegramRouteKey":"tg-1","codexRouteKey":"cx-1","threadId":"t-1"}'
 Check 'fence ok' ((Test-RouteFence $settings $route).Ok)
+$multiRoute = '{"schemaVersion":2,"telegramRouteKey":"tg-1","codexRouteKey":"cx-1","routes":[{"chatId":110,"userId":110,"threadId":"t-1"},{"chatId":220,"userId":220,"threadId":"t-2"}]}'
+Check 'fence accepts two distinct routes in schema 2' ((Test-RouteFence $settings $multiRoute).Ok)
+Check 'fence refuses duplicate chat in schema 2' (-not (Test-RouteFence $settings ($multiRoute -replace '"chatId":220','"chatId":110')).Ok)
 Check 'fence: missing route' (-not (Test-RouteFence $settings $null).Ok)
 Check 'fence: missing settings' (-not (Test-RouteFence $null $route).Ok)
 Check 'fence: delivery off' (-not (Test-RouteFence ($settings -replace '"delivery":\{"enabled":true\}', '"delivery":{"enabled":false}') $route).Ok)

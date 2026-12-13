@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Visual acceptance capture of the native Desktop Hub window: 7 sections x light/dark = 14 PNG files.
+  Visual acceptance capture of the native Desktop Hub window: 7 sections x light/dark = 14 PNG files
+  (18 with -RouteDialog).
 .DESCRIPTION
   Windows PowerShell 5.1, STA, interactive desktop. Compiles the real apps\windows sources (Add-Type, C# 5),
   creates the real StandaloneShell with a SettingsStore pointed at a temporary fixture folder, shows it briefly,
@@ -11,7 +12,12 @@
   schema-1 settings file (language + theme only) and, by default, a connector report that states
   transport "unknown" with no route counts and no source error.
 
-  The run fails if a capture is blank, shows the wrong theme, or fewer than 14 files were produced.
+  With -RouteDialog the real BridgeRouteDialog is captured as well, after the 14 section captures: per theme,
+  once as loaded and once after its own "Check offline" button was pressed (4 more PNG files per locale). It is
+  shown modeless on a separate synthetic fixture folder (made-up route keys, reference name, ids and C:\Demo
+  paths that are not expected to exist); nothing is saved from it and its Browse buttons are not used.
+
+  The run fails if a capture is blank, shows the wrong theme, or fewer files than expected were produced.
 .PARAMETER OutputDir
   Required. Folder for the PNG files. Must be outside any Git working tree. Created if missing.
 .PARAMETER Locale
@@ -26,8 +32,12 @@
   Client width of the test window. Default 1000 (the application default).
 .PARAMETER ClientHeight
   Client height of the test window. Default 680 (the application default). Raise it to fit long pages.
+.PARAMETER RouteDialog
+  Also capture the route setup dialog (08-route-dialog, 09-route-dialog-check) in both themes. Off by default.
 .EXAMPLE
   powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File packaging\windows\Capture-Hub.ps1 -OutputDir C:\Temp\hub-shots
+.EXAMPLE
+  powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File packaging\windows\Capture-Hub.ps1 -OutputDir C:\Temp\hub-shots -Locale ru -RouteDialog
 #>
 param(
     [Parameter(Mandatory = $true)][string]$OutputDir,
@@ -35,7 +45,8 @@ param(
     [ValidateSet('Auto', 'Screen', 'PrintWindow')][string]$Method = 'Auto',
     [ValidateSet('NotReported', 'Absent')][string]$Diagnostics = 'NotReported',
     [ValidateRange(800, 3000)][int]$ClientWidth = 1000,
-    [ValidateRange(570, 3000)][int]$ClientHeight = 680
+    [ValidateRange(570, 3000)][int]$ClientHeight = 680,
+    [switch]$RouteDialog
 )
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -eq 'Core') { throw 'Run with Windows PowerShell 5.1 (powershell.exe): Add-Type must use the legacy C# 5 compiler.' }
@@ -159,7 +170,8 @@ namespace ABrosko.DesktopHub
         }
 
         // Returns null when the bitmap plausibly shows the themed form, otherwise the reason it does not.
-        private static string Inspect(Bitmap bmp, Form form)
+        // shell: the main window (navigation rail + page); otherwise a dialog painted on the page ground colour.
+        private static string Inspect(Bitmap bmp, Form form, bool shell)
         {
             if (bmp == null) return "no bitmap";
             HashSet<int> colours = new HashSet<int>();
@@ -170,6 +182,13 @@ namespace ABrosko.DesktopHub
 
             int clientTop = bmp.Height - form.ClientSize.Height;
             if (clientTop < 0) return "image is smaller than the client area";
+            if (!shell)
+            {
+                // Top-left padding of the dialog, clear of every control.
+                Color corner = bmp.GetPixel(Theme.S(6), clientTop + Theme.S(6));
+                if (!Near(corner, Theme.P.Ground)) return "dialog background colour does not match the theme (window covered or not painted)";
+                return null;
+            }
             // Flat areas of the real layout: bottom of the navigation rail and the top-left page padding.
             Color rail = bmp.GetPixel(Theme.S(10), bmp.Height - Theme.S(5));
             Color ground = bmp.GetPixel(Theme.S(Theme.NavW) + Theme.S(8), clientTop + Theme.S(8));
@@ -178,19 +197,19 @@ namespace ABrosko.DesktopHub
             return null;
         }
 
-        private static Bitmap Capture(Form form, string method, out string used)
+        private static Bitmap Capture(Form form, string method, bool shell, out string used)
         {
             string screenProblem = "skipped";
             if (method != "PrintWindow")
             {
                 Bitmap bmp = FromScreen(form);
-                screenProblem = bmp == null ? "form is not fully on one screen" : Inspect(bmp, form);
+                screenProblem = bmp == null ? "form is not fully on one screen" : Inspect(bmp, form, shell);
                 if (screenProblem == null) { used = "Screen"; return bmp; }
                 if (bmp != null) bmp.Dispose();
                 if (method == "Screen") throw new InvalidOperationException("Screen capture rejected: " + screenProblem);
             }
             Bitmap printed = FromPrintWindow(form);
-            string printProblem = Inspect(printed, form);
+            string printProblem = Inspect(printed, form, shell);
             if (printProblem != null)
             {
                 if (printed != null) printed.Dispose();
@@ -200,7 +219,80 @@ namespace ABrosko.DesktopHub
             return printed;
         }
 
-        public static string[] Run(string fixtureRoot, string outputDir, string locale, string method, string diagnostics, int clientWidth, int clientHeight)
+        private static void Save(Form form, string method, bool shell, string outputDir, string name, bool scrolls, List<string> log)
+        {
+            string used;
+            string target = Path.Combine(outputDir, name);
+            using (Bitmap bmp = Capture(form, method, shell, out used))
+            {
+                bmp.Save(target, ImageFormat.Png);
+                log.Add(string.Format("{0}  {1}x{2}  {3}  page scrolls: {4}", name, bmp.Width, bmp.Height, used, scrolls ? "yes" : "no"));
+            }
+            if (new FileInfo(target).Length == 0) throw new InvalidOperationException(name + " is empty");
+        }
+
+        // The real route setup dialog on its own synthetic folder, shown modeless so it can be pumped and captured.
+        // Every value below is made up; the paths are not expected to exist, so the offline check reports them missing.
+        private static void CaptureRouteDialog(string fixtureRoot, string outputDir, string locale, string theme, string method, List<string> log)
+        {
+            UTF8Encoding utf8 = new UTF8Encoding(false);
+            string folder = Path.Combine(fixtureRoot, "route-" + theme);
+            Directory.CreateDirectory(folder);
+            SettingsStore store = new SettingsStore(folder);
+            File.WriteAllText(store.FilePath,
+                "{\"schemaVersion\":1,\"language\":\"" + locale + "\",\"theme\":\"" + theme + "\","
+                + "\"routes\":{\"telegram\":{\"enabled\":true,\"routeKey\":\"demo-telegram-route\",\"tokenRef\":\"HUB_DEMO_BOT_REF\"},"
+                + "\"codex\":{\"enabled\":true,\"routeKey\":\"demo-codex-route\"}},"
+                + "\"delivery\":{\"enabled\":true}}", utf8);
+            File.WriteAllText(BridgeRouteFile.PathFor(folder),
+                "{\"schemaVersion\":1,\"telegramRouteKey\":\"demo-telegram-route\",\"codexRouteKey\":\"demo-codex-route\","
+                + "\"chatId\":1000001,\"userId\":1000002,\"threadId\":\"demo-thread-0001\","
+                + "\"codexPath\":\"C:\\\\Demo\\\\codex.exe\",\"workspacePath\":\"C:\\\\Demo\\\\workspace\"}", utf8);
+
+            LoadResult loaded = store.Load();
+            if (loaded.Status != LoadStatus.Ok) throw new InvalidOperationException("route dialog fixture settings were not accepted: " + loaded.Status);
+            L.Lang = locale;
+            Theme.Apply(theme);
+            if (Theme.P.Dark != (theme == "dark")) throw new InvalidOperationException("theme '" + theme + "' was not applied to the route dialog");
+
+            using (BridgeRouteDialog dialog = new BridgeRouteDialog(folder, loaded.Settings))
+            {
+                Rectangle work = Screen.PrimaryScreen.WorkingArea;
+                dialog.StartPosition = FormStartPosition.Manual;
+                dialog.Location = new Point(work.Left + 24, work.Top + 8);
+                dialog.TopMost = true;
+                dialog.Show();
+                dialog.Activate();
+                Pump(400);
+                dialog.Refresh();
+                Pump(120);
+                if (dialog.Text != L.T("route.title")) throw new InvalidOperationException("route dialog is not the window on screen");
+                Save(dialog, method, false, outputDir, string.Format("hub-{0}-{1}-08-route-dialog.png", locale, theme), dialog.AutoScroll, log);
+
+                Button check = null;
+                TextBox result = null;
+                foreach (Control c in dialog.Controls)
+                {
+                    Button b = c as Button;
+                    if (b != null && b.Text == L.T("route.check")) check = b;
+                    TextBox t = c as TextBox;
+                    if (t != null && t.Multiline) result = t;
+                }
+                if (check == null || result == null) throw new InvalidOperationException("route dialog check button or result box not found");
+                check.PerformClick();
+                Pump(250);
+                dialog.Refresh();
+                Pump(120);
+                if (result.Text.Length == 0) throw new InvalidOperationException("route dialog offline check produced no result");
+                Save(dialog, method, false, outputDir, string.Format("hub-{0}-{1}-09-route-dialog-check.png", locale, theme), dialog.AutoScroll, log);
+
+                dialog.TopMost = false;
+                dialog.Hide();
+                Pump(50);
+            }
+        }
+
+        public static string[] Run(string fixtureRoot, string outputDir, string locale, string method, string diagnostics, int clientWidth, int clientHeight, bool routeDialog)
         {
             List<string> log = new List<string>();
             UTF8Encoding utf8 = new UTF8Encoding(false);
@@ -245,21 +337,14 @@ namespace ABrosko.DesktopHub
                         if (nav.SelectedIndex != i || page == null || page.AccessibleName != title)
                             throw new InvalidOperationException("section '" + Slugs[i] + "' is not the page on screen");
 
-                        string used;
                         string name = string.Format("hub-{0}-{1}-{2:00}-{3}.png", locale, theme, i + 1, Slugs[i]);
-                        string target = Path.Combine(outputDir, name);
-                        using (Bitmap bmp = Capture(shell, method, out used))
-                        {
-                            bmp.Save(target, ImageFormat.Png);
-                            log.Add(string.Format("{0}  {1}x{2}  {3}  page scrolls: {4}", name, bmp.Width, bmp.Height, used,
-                                page.VerticalScroll.Visible || page.HorizontalScroll.Visible ? "yes" : "no"));
-                        }
-                        if (new FileInfo(target).Length == 0) throw new InvalidOperationException(name + " is empty");
+                        Save(shell, method, true, outputDir, name, page.VerticalScroll.Visible || page.HorizontalScroll.Visible, log);
                     }
                     shell.TopMost = false;
                     shell.Hide();
                     Pump(50);
                 }
+                if (routeDialog) CaptureRouteDialog(fixtureRoot, outputDir, locale, theme, method, log);
             }
             return log.ToArray();
         }
@@ -281,12 +366,16 @@ try {
     $sources += $harnessPath
     Add-Type -Path $sources -ReferencedAssemblies @('System.dll', 'System.Core.dll', 'System.Security.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Web.Extensions.dll')
 
-    $log = [ABrosko.DesktopHub.HubCapture]::Run($fixtureDir, $OutputDir, $Locale, $Method, $Diagnostics, $ClientWidth, $ClientHeight)
+    $log = [ABrosko.DesktopHub.HubCapture]::Run($fixtureDir, $OutputDir, $Locale, $Method, $Diagnostics, $ClientWidth, $ClientHeight, $RouteDialog.IsPresent)
     $log | ForEach-Object { Write-Output $_ }
 
     $slugs = 'overview', 'getting-started', 'telegram', 'codex', 'integrations', 'delivery', 'settings'
     $expected = foreach ($theme in 'light', 'dark') {
         for ($i = 0; $i -lt $slugs.Count; $i++) { 'hub-{0}-{1}-{2:00}-{3}.png' -f $Locale, $theme, ($i + 1), $slugs[$i] }
+        if ($RouteDialog) {
+            'hub-{0}-{1}-08-route-dialog.png' -f $Locale, $theme
+            'hub-{0}-{1}-09-route-dialog-check.png' -f $Locale, $theme
+        }
     }
     foreach ($name in $expected) {
         $file = Join-Path $OutputDir $name
