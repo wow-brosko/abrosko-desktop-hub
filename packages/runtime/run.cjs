@@ -19,6 +19,7 @@ const crypto = require('node:crypto');
 const childProcess = require('node:child_process');
 const { createStatusReporter } = require('../../adapters/codex/connector-status.cjs');
 const { buildChildEnv } = require('./child-env.cjs');
+const { readCatalogRaw, CATALOG_CODES } = require('./route-catalog.cjs');
 
 const SETTINGS_FILE = 'settings.json';
 const ROUTE_FILE = 'bridge-route.json';
@@ -51,7 +52,7 @@ const WORKER_ERROR_CODES = new Set([
   'settings_invalid', 'settings_schema', 'state_lost', 'telegram_disabled', 'token_missing',
   'token_ref_invalid', 'too_large', 'usage', 'workspace_invalid'
 ]);
-const safeCode = (e) => (WORKER_ERROR_CODES.has(e?.code) ? e.code : 'internal_error');
+const safeCode = (e) => (WORKER_ERROR_CODES.has(e?.code) || CATALOG_CODES.has(e?.code) ? e.code : 'internal_error');
 const isPosId = (n) => Number.isSafeInteger(n) && n > 0;
 const isAbs = (p) => typeof p === 'string' && p.length > 0 && p.length <= 1024 && !p.includes('\0') && path.isAbsolute(p);
 
@@ -267,6 +268,9 @@ async function main(argv, deps = {}) {
     const codex = makeAdapter(cfg, { env, spawn: deps.spawn, CodexAppServerAdapter: deps.CodexAppServerAdapter });
     bridge = createBridge({
       file: path.join(opts.stateDir, DB_FILE), bot, codex, enroll: opts.enroll,
+      // Optional local route catalog, re-read every tick; absent file = unused (and fail closed once used).
+      catalog: () => readCatalogRaw(opts.stateDir),
+      account: cfg.codexHome ? 'h:' + crypto.createHash('sha256').update(canonicalDir(cfg.codexHome)).digest('hex').slice(0, 16) : '',
       ...(cfg.routes ? { routes: cfg.routes, botId: cfg.botId } : { route: cfg.route })
     });
 
@@ -278,7 +282,7 @@ async function main(argv, deps = {}) {
     let last = 'running';
     say(last);
     const note = (s) => { if (s !== last) { last = s; say(s); } };
-    // Opt-in observational quota automation (docs/telegram-codex.md). Without <state-dir>/automation.json nothing
+    // Opt-in quota automation (docs/telegram-codex.md). Without the local configuration nothing
     // below loads, opens or prints anything.
     let autoLast = null;
     const autoFile = path.join(opts.stateDir, 'automation.json');
@@ -288,13 +292,23 @@ async function main(argv, deps = {}) {
           if (!fs.existsSync(autoFile) && !fs.existsSync(path.join(opts.stateDir, 'automation.sqlite'))) return;
           const { createAutomationRuntime } = require('./automation-runtime.cjs');
           const routes = (cfg.routes || [cfg.route]).map((r) => ({ chatId: r.chatId, threadId: r.threadId }));
+          let enqueueContinuation;
+          if (cfg.executionMode === 'profile' && bridge.enqueueContinuation?.durableIdempotent) {
+            enqueueContinuation = (work) => bridge.enqueueContinuation({
+              ...work,
+              checkSettings: () => !signal?.aborted && fingerprint(loadConfig(opts.stateDir, env)) === start && work.checkSettings()
+            });
+            enqueueContinuation.durableIdempotent = true;
+          }
           autoRt = createAutomationRuntime({
             stateDir: opts.stateDir, routes, profileSeed: cfg.codexHome || null,
+            getRoutes: bridge.continuationRoutes,
+            enqueueContinuation,
             createRequest: () => {
               if (!cfg.codexHome) throw fail('bad_codex'); // a dedicated profile home is required
               const aenv = childEnv(env, cfg);
               return require('../../adapters/codex/rate-limit-probe.cjs').createAppServerRequest({
-                codexPath: cfg.codexPath, codexHome: cfg.codexHome, codexEnv: aenv, allowLatestTurn: true,
+                codexPath: cfg.codexPath, codexHome: cfg.codexHome, codexEnv: aenv, allowTaskFacts: true,
                 spawn: (c, a, o) => (deps.spawn || childProcess.spawn)(c, a, { ...o, cwd: cfg.workspacePath, env: aenv })
               });
             }
@@ -315,10 +329,11 @@ async function main(argv, deps = {}) {
         continue;
       }
       if (fingerprint(now) !== start) { say('error config_changed'); return 1; }
-      try { await bridge.tick(); report.pingOk(); note('running'); }
+      let bridgeReady = false;
+      try { await bridge.tick(); bridgeReady = true; report.pingOk(); note('running'); }
       catch (e) { report.pingFailed(); note(`retry ${safeCode(e)}`); delay = delays.errorMs; }
       report.tick();
-      if (!quotaCheck) quotaCheck = autoStep().finally(() => { quotaCheck = null; });
+      if (bridgeReady && !quotaCheck) quotaCheck = autoStep().finally(() => { quotaCheck = null; });
       await sleep(delay, signal);
     }
     say('stopped');

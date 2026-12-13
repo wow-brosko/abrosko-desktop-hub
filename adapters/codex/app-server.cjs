@@ -12,6 +12,8 @@ const nodePath = require('node:path');
 const childProcess = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
 const { buildChildEnv } = require('../../packages/runtime/child-env.cjs');
+const { accountFingerprint } = require('../../packages/runtime/automation-facts.cjs');
+const { normalizeRateLimits } = require('./rate-limit-probe.cjs');
 
 // phase: 'before_start' (nothing sent), 'start_unconfirmed' (turn/start sent, no acceptance: ambiguous),
 // 'accepted' (turn/start response matched), 'observed' (matched-turn notification seen).
@@ -31,6 +33,26 @@ const APPROVAL_DECLINE = {
   'item/fileChange/requestApproval': { decision: 'decline' },
   'mcpServer/elicitation/request': { action: 'decline' }
 };
+
+// Verify the exact interrupted turn again on the same connection that will start the continuation.
+async function checkContinuation(request, threadId, { expectedTurnId, account, permitted }) {
+  const [identity, rateLimits, live] = await Promise.all([
+    request('account/read', { refreshToken: false }),
+    request('account/rateLimits/read', undefined),
+    request('thread/list', { archived: false, currentAccountOnly: true, includedThreadIds: [threadId], limit: 1 })
+  ]);
+  const limits = normalizeRateLimits(rateLimits);
+  if (!identity.account || !account || accountFingerprint(identity.userId) !== account ||
+    !limits.ok || !limits.typeValid || limits.reachedType ||
+    !['primary', 'secondary'].every((slot) => limits.windows[slot]?.usedPercent < 100) ||
+    !Array.isArray(live.data) || live.data.length !== 1 || live.data[0]?.id !== threadId) return false;
+  const thread = await request('thread/read', { threadId, includeTurns: false });
+  if (thread.thread?.id !== threadId || thread.thread?.status?.type !== 'idle') return false;
+  const newest = await request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+  const turn = newest.data?.[0];
+  return Array.isArray(newest.data) && newest.data.length === 1 && turn?.id === expectedTurnId &&
+    turn?.status === 'failed' && turn.error?.codexErrorInfo === 'usageLimitExceeded' && permitted() === true;
+}
 
 // Default channel: JSONL framing over a spawned child's stdio. stderr is discarded (may hold logs).
 // Only approved system values and the explicitly configured Codex home reach the child.
@@ -85,7 +107,7 @@ class CodexAppServerAdapter {
     this.channelFactory = channelFactory || (() => createStdioChannel({ spawn, codexPath, codexEnv, codexHome, secrets, maxLineBytes: this.limits.maxLineBytes }));
   }
 
-  async runTurn({ threadId, text } = {}) {
+  async runTurn({ threadId, text, continuation } = {}) {
     const L = this.limits;
     if (typeof threadId !== 'string' || !threadId || threadId.length > 256) throw new CodexAppServerError('codex_input_invalid', 'before_start');
     if (typeof text !== 'string' || !text || Buffer.byteLength(text) > L.maxInputBytes) throw new CodexAppServerError('codex_input_invalid', 'before_start');
@@ -185,6 +207,8 @@ class CodexAppServerAdapter {
         send({ method: 'initialized', params: {} });
         const resumed = await request('thread/resume', { threadId });
         if (!resumed.thread || resumed.thread.id !== threadId) return done('codex_thread_mismatch');
+        if (continuation && !await checkContinuation(request, threadId, continuation)) return done('codex_continuation_refused');
+        if (settled) return;
         startSent = true;
         const started = await request('turn/start', {
           threadId, input: [{ type: 'text', text, text_elements: [] }],

@@ -3,6 +3,7 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { CodexAppServerAdapter } = require('./app-server.cjs');
+const { accountFingerprint } = require('../../packages/runtime/automation-facts.cjs');
 
 const T = 'thread-1', U = 'turn-1';
 const ok = (id, result) => ({ id, result });
@@ -57,6 +58,38 @@ test('profile mode preserves Codex policies and still denies requests for approv
   assert.equal(Object.hasOwn(start.params, 'sandboxPolicy'), false);
   assert.equal(Object.hasOwn(start.params, 'approvalPolicy'), false);
   assert.deepEqual(h.sent.find(m => m.id === approval.id), { id: 99, result: { decision: 'decline' } });
+});
+
+test('continuation starts only after the latest interrupted turn, account, quota and local selection agree', async () => {
+  const expectedTurnId = 'interrupted-turn';
+  for (const mismatch of [null, 'newer', 'account', 'quota', 'active', 'local']) {
+    const h = harness((m, api) => {
+      const responses = {
+        initialize: {},
+        'thread/resume': { thread: { id: T } },
+        'account/read': { account: { type: 'chatgpt' }, userId: mismatch === 'account' ? 'other-user' : 'fixture-user' },
+        'account/rateLimits/read': { rateLimits: { primary: { usedPercent: mismatch === 'quota' ? 100 : 10 }, secondary: { usedPercent: 20 } } },
+        'thread/list': { data: [{ id: T }] },
+        'thread/read': { thread: { id: T, status: { type: mismatch === 'active' ? 'active' : 'idle' } } },
+        'thread/turns/list': { data: [{ id: mismatch === 'newer' ? 'manual-turn' : expectedTurnId,
+          status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded' } }] },
+        'turn/start': { turn: { id: U } }
+      };
+      if (responses[m.method]) api.emit(ok(m.id, responses[m.method]));
+      if (m.method === 'turn/start') { api.emit(agent('continued')); api.emit(done()); }
+    }, { executionMode: 'profile' });
+    const request = h.adapter.runTurn({ threadId: T, text: 'continue', continuation: {
+      expectedTurnId, account: accountFingerprint('fixture-user'), permitted: () => mismatch !== 'local'
+    } });
+    if (mismatch) await fails(request, 'codex_continuation_refused', 'before_start');
+    else assert.equal((await request).text, 'continued');
+    const start = h.sent.find((m) => m.method === 'turn/start');
+    assert.equal(Boolean(start), mismatch === null);
+    if (start) {
+      assert.equal(h.sent.at(-2).method, 'thread/turns/list');
+      assert.equal(Object.hasOwn(start.params, 'approvalPolicy'), false);
+    }
+  }
 });
 
 test('notifications preceding the turn/start response are honored', async () => {

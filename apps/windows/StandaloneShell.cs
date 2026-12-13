@@ -261,6 +261,19 @@ namespace ABrosko.DesktopHub
                 using (var dialog = new BridgeRouteDialog(store.DirectoryPath, settings)) dialog.ShowDialog(this);
             };
             p.Row(Theme.S(8), open);
+            CatalogAction(p);
+        }
+
+        // Opens the local route-catalog.json editor: named routes, several threads for one chat and user.
+        private void CatalogAction(PageBuilder p)
+        {
+            p.Section(L.T("catalog.section"));
+            p.Small(L.T("catalog.entry"));
+            var open = Ui.MakeButton(L.T("catalog.open"), false);
+            open.Click += delegate {
+                using (var dialog = new RouteCatalogDialog(store.DirectoryPath)) dialog.ShowDialog(this);
+            };
+            p.Row(Theme.S(8), open);
         }
 
         private void RenderIntegrations(PageBuilder p)
@@ -274,6 +287,18 @@ namespace ABrosko.DesktopHub
                 gateway.Activate();
             };
             p.Row(Theme.S(12), tunnel);
+            // Opens the local automation.json editor. Saved choices only; nothing is started from it.
+            p.Section(L.T("auto.section"));
+            p.Body(L.T("auto.entry"));
+            var automation = Ui.MakeButton(L.T("auto.open"), false);
+            automation.Click += delegate {
+                using (var dialog = new AutomationDialog(store.DirectoryPath)) dialog.ShowDialog(this);
+            };
+            var catalog = Ui.MakeButton(L.T("catalog.open"), false);
+            catalog.Click += delegate {
+                using (var dialog = new RouteCatalogDialog(store.DirectoryPath)) dialog.ShowDialog(this);
+            };
+            p.Row(Theme.S(12), automation, catalog);
             p.Section("GitHub");
             p.Body(TextFor("The repository check is available in the adapter. Connection settings are pending in this window.", "Проверка репозитория есть в адаптере. Настройки подключения в этом окне ещё не подключены."));
         }

@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Visual acceptance capture of the native Desktop Hub window: 7 sections x light/dark = 14 PNG files
-  (18 with -RouteDialog).
+  (+4 with -RouteDialog, +2 with -CatalogDialog, +8 with -AutomationDialog).
 .DESCRIPTION
   Windows PowerShell 5.1, STA, interactive desktop. Compiles the real apps\windows sources (Add-Type, C# 5),
   creates the real StandaloneShell with a SettingsStore pointed at a temporary fixture folder, shows it briefly,
@@ -34,8 +34,18 @@
   Client height of the test window. Default 680 (the application default). Raise it to fit long pages.
 .PARAMETER RouteDialog
   Also capture the route setup dialog (08-route-dialog, 09-route-dialog-check) in both themes. Off by default.
+.PARAMETER CatalogDialog
+  Also capture the route catalog dialog (10-route-catalog) in both themes. Off by default. It is shown modeless on
+  a synthetic fixture folder: one made-up authorized chat and user with three named routes on distinct threads.
+.PARAMETER AutomationDialog
+  Also capture the quota automation dialog in both themes: as loaded from a schemaVersion 2 file
+  (11-quota-automation) and as the import review of a schemaVersion 1 file (12-quota-automation-import).
+  Off by default. Same synthetic folder as -CatalogDialog; nothing is saved from the dialog, and the run fails
+  if the schemaVersion 1 file was modified by the review.
 .EXAMPLE
   powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File packaging\windows\Capture-Hub.ps1 -OutputDir C:\Temp\hub-shots
+.EXAMPLE
+  powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File packaging\windows\Capture-Hub.ps1 -OutputDir C:\Temp\hub-shots -Locale ru -CatalogDialog -AutomationDialog
 .EXAMPLE
   powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File packaging\windows\Capture-Hub.ps1 -OutputDir C:\Temp\hub-shots -Locale ru -RouteDialog
 #>
@@ -46,7 +56,9 @@ param(
     [ValidateSet('NotReported', 'Absent')][string]$Diagnostics = 'NotReported',
     [ValidateRange(800, 3000)][int]$ClientWidth = 1000,
     [ValidateRange(570, 3000)][int]$ClientHeight = 680,
-    [switch]$RouteDialog
+    [switch]$RouteDialog,
+    [switch]$CatalogDialog,
+    [switch]$AutomationDialog
 )
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -eq 'Core') { throw 'Run with Windows PowerShell 5.1 (powershell.exe): Add-Type must use the legacy C# 5 compiler.' }
@@ -292,7 +304,99 @@ namespace ABrosko.DesktopHub
             }
         }
 
-        public static string[] Run(string fixtureRoot, string outputDir, string locale, string method, string diagnostics, int clientWidth, int clientHeight, bool routeDialog)
+        // Shows a dialog modeless on the test desktop, checks it is the expected window and saves it.
+        private static void CaptureDialog(Form dialog, string title, string method, string outputDir, string name, List<string> log, bool alsoBottom = false)
+        {
+            Rectangle work = Screen.PrimaryScreen.WorkingArea;
+            dialog.StartPosition = FormStartPosition.Manual;
+            dialog.Location = new Point(work.Left + 24, work.Top + 8);
+            dialog.TopMost = true;
+            dialog.Show();
+            dialog.Activate();
+            Pump(400);
+            dialog.Refresh();
+            Pump(120);
+            if (dialog.Text != title) throw new InvalidOperationException(name + ": the dialog is not the window on screen");
+            Save(dialog, method, false, outputDir, name, dialog.AutoScroll, log);
+            if (alsoBottom)
+            {
+                dialog.AutoScrollPosition = new Point(0, dialog.VerticalScroll.Maximum);
+                dialog.Refresh();
+                Pump(120);
+                Save(dialog, method, false, outputDir, name.Replace(".png", "-bottom.png"), dialog.AutoScroll, log);
+            }
+            dialog.TopMost = false;
+            dialog.Hide();
+            Pump(50);
+        }
+
+        // The real route catalog and quota automation dialogs on their own synthetic folder. Every value is made
+        // up. Nothing is saved from the dialogs: the fixture files are written here and only read by them.
+        private static void CaptureLocalDialogs(string fixtureRoot, string outputDir, string locale, string theme, string method,
+            bool catalogDialog, bool automationDialog, List<string> log)
+        {
+            UTF8Encoding utf8 = new UTF8Encoding(false);
+            string folder = Path.Combine(fixtureRoot, "local-" + theme);
+            Directory.CreateDirectory(folder);
+            // One authorized private chat and user; the catalog gives it several Codex threads.
+            File.WriteAllText(BridgeRouteFile.PathFor(folder),
+                "{\"schemaVersion\":1,\"telegramRouteKey\":\"demo-telegram-route\",\"codexRouteKey\":\"demo-codex-route\","
+                + "\"chatId\":1000001,\"userId\":1000002,\"threadId\":\"demo-thread-0001\","
+                + "\"codexPath\":\"C:\\\\Demo\\\\codex.exe\",\"workspacePath\":\"C:\\\\Demo\\\\workspace\"}", utf8);
+            File.WriteAllText(RouteCatalogFile.PathFor(folder),
+                "{\"schemaVersion\":1,\"revision\":3,\"routes\":["
+                + "{\"key\":\"main\",\"label\":\"Demo main\",\"chatId\":1000001,\"userId\":1000002,\"threadId\":\"demo-thread-0001\",\"enabled\":true},"
+                + "{\"key\":\"docs\",\"label\":\"Demo docs\",\"chatId\":1000001,\"userId\":1000002,\"threadId\":\"demo-thread-0002\",\"enabled\":true},"
+                + "{\"key\":\"archive\",\"label\":\"Demo archive\",\"chatId\":1000001,\"userId\":1000002,\"threadId\":\"demo-thread-0003\",\"enabled\":false}]}", utf8);
+            if (RouteCatalogFile.Load(folder).State != CatalogState.Ok) throw new InvalidOperationException("route catalog fixture was not accepted");
+
+            L.Lang = locale;
+            Theme.Apply(theme);
+            if (Theme.P.Dark != (theme == "dark")) throw new InvalidOperationException("theme '" + theme + "' was not applied to the dialogs");
+
+            if (catalogDialog)
+            {
+                using (RouteCatalogDialog dialog = new RouteCatalogDialog(folder))
+                    CaptureDialog(dialog, L.T("catalog.title"), method, outputDir, string.Format("hub-{0}-{1}-10-route-catalog.png", locale, theme), log);
+            }
+            if (automationDialog)
+            {
+                string automation = AutomationFile.PathFor(folder);
+                // Saved choice: observation only, two routes, one with its own delay and one condition of its own.
+                File.WriteAllText(automation,
+                    "{\"schemaVersion\":2,\"revision\":2,\"enabled\":true,\"mode\":\"observe\",\"delayMs\":180000,"
+                    + "\"prompt\":\"Continue the previous task from where it stopped.\",\"probeIntervalMs\":60000,"
+                    + "\"routes\":[{\"key\":\"main\",\"enabled\":true},"
+                    + "{\"key\":\"docs\",\"enabled\":true,\"delayMs\":600000,\"conditions\":{\"waitForCurrentTask\":false}}]}", utf8);
+                if (AutomationFile.Load(folder).State != AutoState.Ok) throw new InvalidOperationException("automation fixture was not accepted");
+                long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                File.WriteAllText(AutomationStatusFile.PathFor(folder),
+                    "{\"schemaVersion\":1,\"updatedAt\":" + now + ",\"state\":\"observing\",\"mode\":\"observe\","
+                    + "\"revision\":2,\"holdReason\":null,\"selectedRoutes\":2,\"quota\":{\"state\":\"ok\",\"generation\":1},"
+                    + "\"plans\":[{\"ref\":\"a10000000001\",\"status\":\"planned\",\"reasons\":[\"PLANNED\"],\"plannedAt\":"
+                    + (now + 180000) + ",\"updatedAt\":" + now + "}],"
+                    + "\"history\":[{\"at\":" + now + ",\"ref\":\"a10000000001\",\"kind\":\"planned\",\"reasons\":[\"PLANNED\"]}]}", utf8);
+                using (AutomationDialog dialog = new AutomationDialog(folder))
+                {
+                    CaptureDialog(dialog, L.T("auto.title"), method, outputDir, string.Format("hub-{0}-{1}-11-quota-automation.png", locale, theme), log, true);
+                    using (AutomationHistoryDialog history = new AutomationHistoryDialog(folder, dialog))
+                        CaptureDialog(history, L.T("auto.hist.title"), method, outputDir, string.Format("hub-{0}-{1}-13-quota-history.png", locale, theme), log);
+                }
+
+                // A schemaVersion 1 file is shown as an import review and is left exactly as it was.
+                string legacy = "{\"schemaVersion\":1,\"enabled\":true,\"mode\":\"observe\",\"chats\":[1000001],"
+                    + "\"delayMs\":180000,\"prompt\":\"Continue the previous task from where it stopped.\",\"probeIntervalMs\":60000}";
+                File.WriteAllText(automation, legacy, utf8);
+                if (AutomationFile.Load(folder).State != AutoState.Legacy) throw new InvalidOperationException("schema 1 automation fixture was not recognized");
+                // The review counts as unsaved; the dialog is hidden and disposed, never closed, so no prompt appears.
+                using (AutomationDialog dialog = new AutomationDialog(folder))
+                    CaptureDialog(dialog, L.T("auto.title"), method, outputDir, string.Format("hub-{0}-{1}-12-quota-automation-import.png", locale, theme), log);
+                if (File.ReadAllText(automation, utf8) != legacy) throw new InvalidOperationException("the schema 1 automation file was modified by the review");
+            }
+        }
+
+        public static string[] Run(string fixtureRoot, string outputDir, string locale, string method, string diagnostics, int clientWidth, int clientHeight,
+            bool routeDialog, bool catalogDialog, bool automationDialog)
         {
             List<string> log = new List<string>();
             UTF8Encoding utf8 = new UTF8Encoding(false);
@@ -345,6 +449,8 @@ namespace ABrosko.DesktopHub
                     Pump(50);
                 }
                 if (routeDialog) CaptureRouteDialog(fixtureRoot, outputDir, locale, theme, method, log);
+                if (catalogDialog || automationDialog)
+                    CaptureLocalDialogs(fixtureRoot, outputDir, locale, theme, method, catalogDialog, automationDialog, log);
             }
             return log.ToArray();
         }
@@ -366,7 +472,8 @@ try {
     $sources += $harnessPath
     Add-Type -Path $sources -ReferencedAssemblies @('System.dll', 'System.Core.dll', 'System.Security.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Web.Extensions.dll')
 
-    $log = [ABrosko.DesktopHub.HubCapture]::Run($fixtureDir, $OutputDir, $Locale, $Method, $Diagnostics, $ClientWidth, $ClientHeight, $RouteDialog.IsPresent)
+    $log = [ABrosko.DesktopHub.HubCapture]::Run($fixtureDir, $OutputDir, $Locale, $Method, $Diagnostics, $ClientWidth, $ClientHeight,
+        $RouteDialog.IsPresent, $CatalogDialog.IsPresent, $AutomationDialog.IsPresent)
     $log | ForEach-Object { Write-Output $_ }
 
     $slugs = 'overview', 'getting-started', 'telegram', 'codex', 'integrations', 'delivery', 'settings'
@@ -375,6 +482,13 @@ try {
         if ($RouteDialog) {
             'hub-{0}-{1}-08-route-dialog.png' -f $Locale, $theme
             'hub-{0}-{1}-09-route-dialog-check.png' -f $Locale, $theme
+        }
+        if ($CatalogDialog) { 'hub-{0}-{1}-10-route-catalog.png' -f $Locale, $theme }
+        if ($AutomationDialog) {
+            'hub-{0}-{1}-11-quota-automation.png' -f $Locale, $theme
+            'hub-{0}-{1}-11-quota-automation-bottom.png' -f $Locale, $theme
+            'hub-{0}-{1}-12-quota-automation-import.png' -f $Locale, $theme
+            'hub-{0}-{1}-13-quota-history.png' -f $Locale, $theme
         }
     }
     foreach ($name in $expected) {

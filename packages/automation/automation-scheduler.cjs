@@ -6,6 +6,8 @@ const { createHash } = require('node:crypto');
 
 const FRESH_MS = 90000;
 const MAX_LATE_MS = 3600000;
+// A blocked plan (unknown facts) is re-verified by tick() no more often than this; MAX_LATE_MS still bounds it.
+const BLOCKED_RETRY_MS = 30000;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const hash = s => createHash('sha256').update(s).digest('hex');
 
@@ -22,6 +24,7 @@ const R = Object.freeze({
   ACCOUNT_UNKNOWN: 'ACCOUNT_UNKNOWN', ACCOUNT_NOT_ALLOWED: 'ACCOUNT_NOT_ALLOWED', ACCOUNT_SWITCHED_CONTINUED: 'ACCOUNT_SWITCHED_CONTINUED',
   CHAT_UNKNOWN: 'CHAT_UNKNOWN', CHAT_NOT_ALLOWED: 'CHAT_NOT_ALLOWED', CHAT_ARCHIVED: 'CHAT_ARCHIVED',
   PROBE_FAILED: 'PROBE_FAILED', DISPATCHING: 'DISPATCHING', QUEUED: 'QUEUED', DISPATCH_FAILED_UNKNOWN: 'DISPATCH_FAILED_UNKNOWN',
+  DISPATCH_REFUSED: 'DISPATCH_REFUSED',
   RESTART_UNKNOWN: 'RESTART_UNKNOWN', RUN_NOW: 'RUN_NOW', STUDENT_RUNTIME: 'STUDENT_RUNTIME'
 });
 // Unknown-category codes block dispatch and are never converted to success.
@@ -80,7 +83,7 @@ function createScheduler({ db, config, queue, probe, notify = null, clock = Date
       for (const r of routes) {
         if (!r || typeof r.routeId !== 'string' || typeof r.taskId !== 'string') continue;
         const snap0 = { routeId: r.routeId, taskId: r.taskId, label: r.label ?? null, runtime: r.runtime ?? null,
-          binding: r.binding ?? null, account: r.account ?? null, chat: r.chat ?? null,
+          binding: r.binding ?? null, bindingFingerprint: r.bindingFingerprint ?? null, account: r.account ?? null, chat: r.chat ?? null,
           selection: { mode: cfg.targetMode, active: r.active === true, limitInterrupted: r.limitInterrupted === true } };
         if (r.runtime === 'student') { out.skipped.push({ routeId: r.routeId, reason: R.STUDENT_RUNTIME }); continue; }
         if (!selects(cfg, snap0)) continue;
@@ -223,13 +226,19 @@ function createScheduler({ db, config, queue, probe, notify = null, clock = Date
         return casTransition(row.key, seen, null, v.codes, undefined, 'deferred', undefined, !same) ? 'deferred' : 'lost_claim';
       }
       const status = v.terminal === 'cancelled' ? 'cancelled' : v.terminal === 'blocked' ? 'blocked' : 'skipped';
-      return casTransition(row.key, seen, status, v.codes, undefined, status) ? status : 'lost_claim';
+      // A repeated identical block is a retry: refresh updated_at (backoff) but do not add a history row per attempt.
+      const repeat = status === 'blocked' && cur.status === 'blocked' && cur.reasons === JSON.stringify(v.codes);
+      return casTransition(row.key, seen, status, v.codes, undefined, status, undefined, !repeat) ? status : 'lost_claim';
     }
     // Atomic claim: only a caller whose observed state is still current can move planned/blocked -> dispatching.
     if (!casTransition(row.key, seen, 'dispatching', [R.DISPATCHING], undefined, 'dispatching', { prompt: v.text, force })) return 'lost_claim';
     try {
       await queue(JSON.parse(row.snapshot).routeId, v.text, 'automation:' + row.key);
-    } catch (_) {
+    } catch (e) {
+      // The queue proves nothing left the process (it refused before any side effect): back to blocked for a bounded retry.
+      if (e && e.notSent === true) {
+        setStatus(row.key, 'blocked', [R.DISPATCH_REFUSED]); log(row.key, 'blocked', [R.DISPATCH_REFUSED]); return 'blocked';
+      }
       setStatus(row.key, 'unknown_dispatch', [R.DISPATCH_FAILED_UNKNOWN]); log(row.key, 'unknown_dispatch', [R.DISPATCH_FAILED_UNKNOWN]); return 'unknown_dispatch';
     }
     setStatus(row.key, 'queued', [R.QUEUED], { queuedAt: clock(), prompt: v.text, origin: 'automation' }); log(row.key, 'queued', [R.QUEUED]);
@@ -243,7 +252,9 @@ function createScheduler({ db, config, queue, probe, notify = null, clock = Date
     busy = true;
     const results = {};
     try {
-      const rows = db.all("SELECT * FROM automation_plans WHERE status='planned' AND planned_at<=? ORDER BY planned_at,key", clock());
+      const now = clock();
+      const rows = db.all(`SELECT * FROM automation_plans WHERE planned_at<=?
+        AND (status='planned' OR (status='blocked' AND updated_at<=?)) ORDER BY planned_at,key`, now, now - BLOCKED_RETRY_MS);
       for (const row of rows) results[row.key] = await process(get(row.key));
     } finally { busy = false; }
     return results;
@@ -296,4 +307,4 @@ function createSafeLocalQueue({ db, clock = Date.now }) {
   return fn;
 }
 
-module.exports = { createScheduler, createSafeLocalQueue, adaptQuotaEpisode, REASONS: R, FRESH_MS, MAX_LATE_MS };
+module.exports = { createScheduler, createSafeLocalQueue, adaptQuotaEpisode, REASONS: R, FRESH_MS, MAX_LATE_MS, BLOCKED_RETRY_MS };

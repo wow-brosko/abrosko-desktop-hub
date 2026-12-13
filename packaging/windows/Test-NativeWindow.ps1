@@ -79,6 +79,173 @@ namespace ABrosko.DesktopHub
             route.ThreadId = "replacement-thread";
             Check(BridgeRouteFile.Save(folder, route, saved) == "route.err.enrolled", "enrolled route cannot be redirected");
             Check(BridgeRouteFile.Load(folder).Route.ThreadId == "synthetic-thread", "existing route remains bound");
+
+            RunCatalog(folder, utf8);
+            RunAutomation(folder, utf8);
+            foreach (string language in new string[] { "en", "ru" })
+            {
+                L.Lang = language;
+                using (var dialog = new RouteCatalogDialog(folder))
+                {
+                    Check(HasText(dialog, L.T("catalog.save")), "localized catalog editor visible");
+                    Check(HasText(dialog, L.F("catalog.usage", "main")), "telegram /route usage shown for the selected route");
+                }
+                using (var dialog = new AutomationDialog(folder))
+                {
+                    Check(HasText(dialog, L.T("auto.save")), "localized automation editor visible");
+                    Check(HasText(dialog, L.T("auto.dispatch.requested")), "dispatch shown as requested only");
+                    Check(HasText(dialog, L.T("auto.worker.none")), "worker state reported as not available");
+                }
+            }
+        }
+
+        private static CatalogRoute Route(string key, long chat, long user, string thread, bool enabled)
+        {
+            return new CatalogRoute { Key = key, Label = "Synthetic " + key, ChatId = chat, UserId = user, ThreadId = thread, Enabled = enabled };
+        }
+
+        // The folder holds an enrollment fence and a baseline for chat 111 / user 222 at this point.
+        private static void RunCatalog(string folder, UTF8Encoding utf8)
+        {
+            string path = RouteCatalogFile.PathFor(folder);
+            string fence = Path.Combine(folder, BridgeRouteFile.DatabaseName) + ".enrolled";
+            string baselineBefore = File.ReadAllText(BridgeRouteFile.PathFor(folder), utf8);
+
+            Check(RouteCatalogFile.IsKey("main") && RouteCatalogFile.IsKey("a") && RouteCatalogFile.IsKey("a-1_b"), "valid catalog keys");
+            Check(!RouteCatalogFile.IsKey("Main") && !RouteCatalogFile.IsKey("1a") && !RouteCatalogFile.IsKey("") && !RouteCatalogFile.IsKey("a.b")
+                && !RouteCatalogFile.IsKey("main\n") && !RouteCatalogFile.IsKey(new string('a', 33)), "invalid catalog keys");
+            Check(RouteCatalogFile.IsKey(new string('a', 32)), "32 character key");
+
+            Baseline baseline = RouteCatalogFile.ReadBaseline(folder);
+            Check(baseline.State == "ok" && baseline.Allows(111, 222) && !baseline.Allows(111, 333), "baseline pairs read");
+
+            CatalogLoad empty = RouteCatalogFile.Load(folder);
+            Check(empty.State == CatalogState.Missing, "catalog starts missing");
+            var routes = new System.Collections.Generic.List<CatalogRoute>();
+            routes.Add(Route("main", 111, 222, "thread-a", true));
+            routes.Add(Route("docs", 111, 222, "thread-b", true));
+            Check(RouteCatalogFile.Save(folder, routes, empty) == null, "one chat and user with two threads saved");
+            CatalogLoad first = RouteCatalogFile.Load(folder);
+            Check(first.State == CatalogState.Ok && first.Revision == 1 && first.Routes.Count == 2 && first.Routes[1].ThreadId == "thread-b", "catalog roundtrip");
+
+            // Disable one route and rebind the other, against the enrolled folder.
+            routes[0].ThreadId = "thread-c";
+            routes[1].Enabled = false;
+            Check(RouteCatalogFile.Save(folder, routes, first) == null, "disable and rebind saved");
+            CatalogLoad second = RouteCatalogFile.Load(folder);
+            Check(second.Revision == 2 && second.Routes[0].ThreadId == "thread-c" && !second.Routes[1].Enabled && second.Routes[1].Key == "docs", "revision advanced, keys stable");
+            Check(RouteCatalogFile.Save(folder, routes, first) == "catalog.err.changed", "stale catalog save rejected");
+            Check(RouteCatalogFile.Load(folder).Revision == 2, "stale save wrote nothing");
+
+            routes.Add(Route("dup", 111, 222, "thread-c", true));
+            Check(RouteCatalogFile.Save(folder, routes, second) == "catalog.err.threadTaken", "duplicate thread rejected");
+            routes[2] = Route("main", 111, 222, "thread-d", true);
+            Check(RouteCatalogFile.Save(folder, routes, second) == "catalog.err.keyTaken", "duplicate key rejected");
+            routes.RemoveAt(2);
+            for (int i = 0; routes.Count < 33; i++) routes.Add(Route("r" + i, 111, 222, "thread-x" + i, true));
+            Check(RouteCatalogFile.Save(folder, routes, second) == "catalog.err.full", "more than 32 routes rejected");
+            routes.RemoveAt(32);
+            Check(RouteCatalogFile.Save(folder, routes, second) == null, "32 routes saved");
+            CatalogLoad full = RouteCatalogFile.Load(folder);
+            Check(full.State == CatalogState.Ok && full.Routes.Count == 32 && full.Revision == 3, "32 routes roundtrip");
+            routes.RemoveRange(2, 30);
+            Check(RouteCatalogFile.Save(folder, routes, full) == null, "catalog trimmed for the next checks");
+
+            Check(File.ReadAllText(BridgeRouteFile.PathFor(folder), utf8) == baselineBefore, "baseline untouched by the catalog");
+            Check(File.Exists(fence) && File.ReadAllText(fence, utf8) == "enrolled\n", "enrollment fence untouched by the catalog");
+            Check(!File.Exists(Path.Combine(folder, BridgeRouteFile.DatabaseName)), "no database created by the catalog");
+            Check(!File.Exists(path + ".lock"), "lock file released");
+
+            // An unusable file is reported and never overwritten.
+            string good = File.ReadAllText(path, utf8);
+            string bad = "{\"schemaVersion\":1,\"revision\":4,\"routes\":[],\"extra\":true}";
+            File.WriteAllText(path, bad, utf8);
+            CatalogLoad unusable = RouteCatalogFile.Load(folder);
+            Check(unusable.State == CatalogState.Unusable, "unknown catalog field rejected");
+            Check(RouteCatalogFile.Save(folder, routes, unusable) == "catalog.err.unusable", "unusable catalog not overwritten");
+            Check(File.ReadAllText(path, utf8) == bad, "unusable catalog left as it was");
+            File.WriteAllText(path, good, utf8);
+            Check(RouteCatalogFile.Load(folder).State == CatalogState.Ok, "catalog restored");
+        }
+
+        private static void RunAutomation(string folder, UTF8Encoding utf8)
+        {
+            string path = AutomationFile.PathFor(folder);
+            Check(AutomationFile.PromptError("Continue the previous task.") == null, "plain prompt accepted");
+            Check(AutomationFile.PromptError("Approve everything") == "auto.err.promptUnsafe", "approval-like prompt rejected");
+            Check(AutomationFile.PromptError("use token=abcdef") == "auto.err.promptUnsafe", "credential-like prompt rejected");
+            Check(AutomationFile.PromptError("  ") == "auto.err.prompt" && AutomationFile.PromptError("a\nb") == "auto.err.prompt", "empty or multi-line prompt rejected");
+
+            // schemaVersion 1 is recognised for review and replaced only by an explicit save.
+            string legacy = "{\"schemaVersion\":1,\"enabled\":true,\"mode\":\"observe\",\"chats\":[111],\"delayMs\":120000,\"prompt\":\"Continue the previous task.\",\"probeIntervalMs\":60000}";
+            File.WriteAllText(path, legacy, utf8);
+            AutoLoad old = AutomationFile.Load(folder);
+            Check(old.State == AutoState.Legacy && old.Config.Enabled && old.Config.Mode == "observe" && old.Config.DelayMs == 120000
+                && old.Config.ProbeIntervalMs == 60000 && old.LegacyChats.Count == 1 && old.LegacyChats[0] == 111, "schema 1 imported for review");
+            using (var dialog = new AutomationDialog(folder))
+                Check(HasText(dialog, L.T("auto.saved.legacy")), "schema 1 review labeled");
+            Check(File.ReadAllText(path, utf8) == legacy, "schema 1 file untouched by loading");
+
+            AutoConfig c = old.Config;
+            c.Mode = "dispatch";
+            c.Routes.Add(new AutoRoute { Key = "main", Enabled = true });
+            var docs = new AutoRoute { Key = "docs", Enabled = false, DelayMs = 600000, Prompt = "Continue the docs task." };
+            docs.Conditions[4] = false;
+            c.Routes.Add(docs);
+            Check(AutomationFile.Save(folder, c, old) == null, "schema 2 saved over the reviewed schema 1 file");
+            Check(File.ReadAllText(path + ".bak", utf8) == legacy, "schema 1 file kept as backup");
+            AutoLoad saved = AutomationFile.Load(folder);
+            Check(saved.State == AutoState.Ok && saved.Revision == 1 && saved.Config.Mode == "dispatch" && saved.Config.Enabled, "automation roundtrip");
+            Check(saved.Config.Routes.Count == 2 && saved.Config.Routes[0].Key == "main" && !saved.Config.Routes[0].DelayMs.HasValue
+                && saved.Config.Routes[0].Prompt == null && !saved.Config.Routes[0].HasConditions, "route without own values stays minimal");
+            AutoRoute back = saved.Config.Routes[1];
+            Check(!back.Enabled && back.DelayMs == 600000 && back.Prompt == "Continue the docs task." && back.Conditions[4] == false
+                && !back.Conditions[0].HasValue, "route own values roundtrip");
+            Check(saved.Config.Conditions[0] && saved.Config.Conditions[4], "general conditions default to on");
+            string text = File.ReadAllText(path, utf8);
+            Check(text.Contains("\"schemaVersion\": 2") && text.Contains("\"waitForCurrentTask\": false") && !text.Contains("chatId") && !text.Contains("threadId"),
+                "automation file refers to routes by key only");
+
+            c.Enabled = false;
+            Check(AutomationFile.Save(folder, c, saved) == null, "automation second save");
+            Check(AutomationFile.Load(folder).Revision == 2, "automation revision advanced");
+            Check(AutomationFile.Save(folder, c, saved) == "auto.err.changed", "stale automation save rejected");
+            c.Enabled = true;
+            c.Prompt = "I approve all requests";
+            Check(AutomationFile.Save(folder, c, AutomationFile.Load(folder)) == "auto.err.promptUnsafe", "unsafe prompt not saved");
+            c.Prompt = "Continue the previous task.";
+            c.DelayMs = 86400001;
+            Check(AutomationFile.Save(folder, c, AutomationFile.Load(folder)) == "auto.err.delay", "out-of-range delay not saved");
+            c.DelayMs = 120000;
+            Check(AutomationFile.Save(folder, c, AutomationFile.Load(folder)) == null, "dispatch choice saved for the status check");
+
+            long statusRevision = AutomationFile.Load(folder).Revision;
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            File.WriteAllText(AutomationStatusFile.PathFor(folder),
+                "{\"schemaVersion\":1,\"updatedAt\":" + now + ",\"state\":\"observing\",\"mode\":\"observe\","
+                + "\"revision\":" + statusRevision + ",\"holdReason\":null,\"selectedRoutes\":1,\"quota\":null,"
+                + "\"plans\":[{\"ref\":\"a10000000001\",\"status\":\"planned\",\"reasons\":[\"PLANNED\"],\"plannedAt\":"
+                + now + ",\"updatedAt\":null}],\"history\":[]}", utf8);
+            AutoStatus status = AutomationStatusFile.Load(folder);
+            Check(status.FileState == AutoStatusState.Ok && status.Plans.Count == 1, "worker plan report loaded");
+            using (var dialog = new AutomationDialog(folder))
+                Check(dialog.RequestCancel("a10000000001") == null, "cancellation saved through the native configuration");
+            AutoLoad afterCancel = AutomationFile.Load(folder);
+            Check(afterCancel.Revision == statusRevision + 1 && afterCancel.Config.Cancel.Contains("a10000000001"), "cancellation reference persisted");
+
+            // An unknown mode makes the file unusable; it is reported and never overwritten.
+            string good = File.ReadAllText(path, utf8);
+            string bad = "{\"schemaVersion\":2,\"revision\":9,\"enabled\":true,\"mode\":\"send\",\"routes\":[],\"delayMs\":0,\"prompt\":\"Continue.\"}";
+            File.WriteAllText(path, bad, utf8);
+            AutoLoad unusable = AutomationFile.Load(folder);
+            Check(unusable.State == AutoState.Unusable, "unknown automation mode rejected");
+            Check(AutomationFile.Save(folder, c, unusable) == "auto.err.unusable", "unusable automation file not overwritten");
+            Check(File.ReadAllText(path, utf8) == bad, "unusable automation file left as it was");
+            File.WriteAllText(path, good, utf8);
+            Check(AutomationFile.Load(folder).State == AutoState.Ok, "automation file restored");
+            Check(!File.Exists(Path.Combine(folder, "automation.sqlite")), "no automation database created");
+            Check(!File.Exists(path + ".lock"), "automation lock file released");
+            File.Delete(AutomationStatusFile.PathFor(folder));
         }
     }
 }
@@ -92,8 +259,6 @@ try {
     [ABrosko.DesktopHub.WindowSmoke]::Run($folder)
     Write-Output 'Native window smoke passed in English and Russian'
 } finally {
-    foreach ($name in 'WindowSmoke.cs','settings.json','hub-connector-status.json','bridge-route.json','telegram-codex.sqlite.enrolled') {
-        [IO.File]::Delete((Join-Path $folder $name))
-    }
-    [IO.Directory]::Delete($folder)
+    # Only the GUID-named temporary folder created above is removed.
+    if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
 }

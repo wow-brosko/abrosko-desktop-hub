@@ -161,7 +161,7 @@ test('multi-route: pin is exact; legacy single-route and different route sets ca
   await open(legacy, syntheticBot(), syntheticCodex()).close();
 });
 
-test('restart: never-started stamped rows stay queued with original timestamps; stale/legacy/foreign are not run', async t => {
+test('restart: never-started stamped rows stay queued with original timestamps; ambiguous work stays held', async t => {
   const file = tempState(t);
   await multiEnrolled(file);
   const T = NOW;
@@ -169,7 +169,7 @@ test('restart: never-started stamped rows stay queued with original timestamps; 
   db.exec(`INSERT INTO inbox(update_id,text,state,route_id,queued_at) VALUES
       (10,'fresh a','queued','r0',${T - 5000}),
       (11,'fresh b','queued','r1',${T - 6000}),
-      (12,'stale','queued','r0',${T - 400000}),
+      (12,'old backlog','queued','r0',${T - 400000}),
       (13,'legacy unstamped','queued',NULL,NULL),
       (14,'foreign route','queued','r9',${T - 1000}),
       (15,'future clock','queued','r0',${T + 600000}),
@@ -188,7 +188,7 @@ test('restart: never-started stamped rows stay queued with original timestamps; 
   const b = multi(file, bot, codex);
   assert.deepEqual(raw(file, 'SELECT update_id,state,queued_at FROM inbox ORDER BY update_id'), [
     { update_id: 10, state: 'queued', queued_at: T - 5000 }, { update_id: 11, state: 'queued', queued_at: T - 6000 },
-    { update_id: 12, state: 'expired', queued_at: T - 400000 }, { update_id: 13, state: 'ambiguous', queued_at: null },
+    { update_id: 12, state: 'queued', queued_at: T - 400000 }, { update_id: 13, state: 'ambiguous', queued_at: null },
     { update_id: 14, state: 'ambiguous', queued_at: T - 1000 }, { update_id: 15, state: 'ambiguous', queued_at: T + 600000 },
     { update_id: 16, state: 'ambiguous', queued_at: T - 1000 }, { update_id: 17, state: 'ambiguous', queued_at: T - 1000 }
   ]);
@@ -198,10 +198,10 @@ test('restart: never-started stamped rows stay queued with original timestamps; 
   ]);
   await b.tick();
   await b.close();
-  assert.deepEqual(seen.sort(), [['thread-a', 'fresh a'], ['thread-b', 'fresh b']]);
+  assert.deepEqual(seen.sort(), [['thread-a', 'fresh a'], ['thread-a', 'old backlog'], ['thread-b', 'fresh b']]);
   assert.ok(bot.sent.some(s => s.chat_id === 222 && s.text === 'fresh reply')); // pending reply 20 retried to its own route only
   assert.equal(bot.sent.some(s => ['stale reply', 'legacy reply', 'mid send'].includes(s.text)), false);
-  assert.equal(raw(file, "SELECT state FROM inbox WHERE update_id IN (12,13,14,15,16,17) AND state IN ('done','running','queued')").length, 0);
+  assert.equal(raw(file, "SELECT state FROM inbox WHERE update_id IN (13,14,15,16,17) AND state IN ('done','running','queued')").length, 0);
   assert.equal(raw(file, "SELECT state FROM outbox WHERE update_id IN (21,22,23)").every(r => r.state !== 'sent'), true);
 });
 
@@ -318,34 +318,343 @@ test('missing state or fence is denied and never replays', async t => {
   await b.close();
 });
 
-test('stale, future, foreign and command messages are skipped and never replayed after restart', async t => {
+// ---------- route catalog: one private chat, several Codex sessions ----------
+const CR = (key, over = {}) => ({ key, label: `Session ${key}`, chatId: 111, userId: 222, threadId: `thread-${key}`, enabled: true, ...over });
+const CAT = (routes, revision = 1) => ({ schemaVersion: 1, revision, routes });
+function catalogBridge(file, bot, codex, holder, extra = {}) {
+  return createBridge({ file, bot, codex, route, now: () => NOW, catalog: () => (holder.value === undefined ? null : holder.value), ...extra });
+}
+const codexLog = () => {
+  const c = { turns: [], async runTurn(p) { c.turns.push([p.threadId, p.text]); return { turnId: `t${c.turns.length}`, text: `re:${p.threadId}:${p.text}` }; } };
+  return c;
+};
+
+test('catalog: two sessions on one chat; no guess; selection applies in update order; exact thread before and after switch', async t => {
   const file = tempState(t);
   await enrolled(file, syntheticBot(), syntheticCodex());
+  const holder = { value: CAT([CR('t1'), CR('t2')]) };
+  const bot = syntheticBot([
+    msg(1, 'before any choice'), msg(2, '/routes'), msg(3, '/route t1'), msg(4, 'to one'),
+    msg(5, '/route t2'), msg(6, 'to two'), msg(7, '/route nope'), msg(8, 'still two')
+  ]);
+  const codex = codexLog();
+  const b = catalogBridge(file, bot, codex, holder);
+  await b.tick();
+  assert.deepEqual(codex.turns, [['thread-t1', 'to one'], ['thread-t2', 'to two'], ['thread-t2', 'still two']]);
+  assert.match(bot.sent[0].text, /No active session/);
+  assert.match(bot.sent[1].text, /t1: Session t1/);
+  assert.match(bot.sent[1].text, /t2: Session t2/);
+  assert.equal(bot.sent.every(s => s.chat_id === 111), true);
+  assert.deepEqual(raw(file, 'SELECT chat_id,route_key,update_id FROM route_choice'), [{ chat_id: 111, route_key: 't2', update_id: 5 }]);
+  await b.close();
+});
 
-  const updates = [
-    msg(1, 'too old', { dateOffset: -400 }),
+test('catalog: a single enabled route is selected automatically; several are never guessed', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const holder = { value: CAT([CR('only'), CR('off', { enabled: false })]) };
+  const bot = syntheticBot([msg(1, 'hello')]);
+  const codex = codexLog();
+  const b = catalogBridge(file, bot, codex, holder);
+  await b.tick();
+  assert.deepEqual(codex.turns, [['thread-only', 'hello']]);
+  await b.close();
+});
+
+test('catalog: one private chat can run independent sessions even when the first is busy', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const holder = { value: CAT([CR('t1'), CR('t2')]) };
+  const bot = syntheticBot([msg(1, '/route t1'), msg(2, 'slow'), msg(3, '/route t2'), msg(4, 'fast')]);
+  const slow = deferred(), fast = deferred();
+  const bridge = catalogBridge(file, bot, {
+    async runTurn({ threadId }) {
+      if (threadId === 'thread-t1') await slow.promise;
+      else fast.resolve();
+      return { turnId: threadId, text: 'done' };
+    }
+  }, holder);
+  const tick = bridge.tick();
+  let deadline;
+  try {
+    await Promise.race([fast.promise, new Promise((_, reject) => {
+      deadline = setTimeout(() => reject(new Error('second session did not start')), 2000);
+    })]);
+  } finally {
+    clearTimeout(deadline);
+    slow.resolve();
+    await tick;
+    await bridge.close();
+  }
+  assert.equal(rows(file, 'inbox').filter((row) => row.state === 'done').length, 2);
+});
+
+test('continuation claims survive a restart and suppress duplicate episodes after an uncertain start', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const holder = { value: CAT([CR('t1')]) };
+  const bot = syntheticBot();
+  let attempts = 0;
+  const codex = {
+    async runTurn({ continuation }) {
+      assert.equal(continuation.expectedTurnId, 'failed-turn');
+      assert.equal(continuation.permitted(), true);
+      attempts++;
+      throw Object.assign(new Error('interrupted response'), { phase: 'start_unconfirmed' });
+    }
+  };
+  const first = catalogBridge(file, bot, codex, holder);
+  const binding = first.continuationRoutes()[0];
+  const request = { ...binding, routeKey: binding.key, expectedTurnId: 'failed-turn', text: 'continue',
+    key: 'plan-first', checkSettings: () => true };
+  await assert.rejects(first.enqueueContinuation({ ...request, checkSettings: () => false }), { notSent: true });
+  await assert.rejects(first.enqueueContinuation(request), { code: 'continuation_uncertain' });
+  await first.close();
+  const second = catalogBridge(file, bot, codex, holder);
+  await assert.rejects(second.enqueueContinuation({ ...request, key: 'plan-second' }), { code: 'continuation_uncertain' });
+  await second.close();
+  assert.equal(attempts, 1);
+});
+
+test('continuation yields to a user command that arrived since the most recent polling tick', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const holder = { value: CAT([CR('t1')]) };
+  const bot = syntheticBot();
+  const codex = codexLog();
+  const bridge = catalogBridge(file, bot, codex, holder);
+  const binding = bridge.continuationRoutes()[0];
+  bot.updates.push(msg(1, 'user continuation'));
+  await assert.rejects(bridge.enqueueContinuation({ ...binding, routeKey: binding.key, expectedTurnId: 'failed-turn',
+    text: 'auto continuation', key: 'quota-plan', checkSettings: () => true }), { notSent: true });
+  assert.equal(rows(file, 'inbox')[0].state, 'queued');
+  await bridge.tick();
+  await bridge.close();
+  assert.deepEqual(codex.turns, [['thread-t1', 'user continuation']]);
+});
+
+test('catalog: service restart keeps the choice and offset; nothing is replayed', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const holder = { value: CAT([CR('t1'), CR('t2')]) };
+  const bot = syntheticBot([msg(1, '/route t2'), msg(2, 'first')]);
+  const codex = codexLog();
+  const b1 = catalogBridge(file, bot, codex, holder);
+  await b1.tick();
+  await b1.close();
+  bot.updates.push(msg(3, 'after restart'));
+  bot.ignoreOffset = true; // redelivery must not duplicate
+  const b2 = catalogBridge(file, bot, codex, holder);
+  await b2.tick();
+  await b2.close();
+  assert.deepEqual(codex.turns, [['thread-t2', 'first'], ['thread-t2', 'after restart']]);
+});
+
+test('catalog: disabling or rebinding holds queued work explicitly and never redirects it', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const holder = { value: CAT([CR('t1'), CR('t2')]) };
+  const codex = codexLog();
+  // 6 work items: the per-route batch (5) leaves the last one queued, then t1 is rebound to another thread
+  const bot = syntheticBot([msg(1, '/route t1'), ...[2, 3, 4, 5, 6, 7].map(i => msg(i, `w${i}`))]);
+  const b = catalogBridge(file, bot, codex, holder);
+  await b.tick();
+  assert.equal(codex.turns.length, 5);
+  holder.value = CAT([CR('t1', { threadId: 'thread-rebound' }), CR('t2')], 2);
+  await b.tick(); // queued work is held, not run on thread-rebound or thread-t2
+  await b.close();
+  assert.deepEqual(codex.turns.map(x => x[0]), Array(5).fill('thread-t1'));
+  assert.deepEqual(rows(file, 'inbox').map(r => r.state), ['command', 'done', 'done', 'done', 'done', 'done', 'held_route']);
+
+  // disabled: same hold; and later messages need a fresh explicit choice
+  const f2 = tempState(t);
+  await enrolled(f2, syntheticBot(), syntheticCodex());
+  const h2 = { value: CAT([CR('t1'), CR('t2')]) };
+  const bot2 = syntheticBot([msg(1, '/route t1')]);
+  const codex2 = codexLog();
+  const c2 = catalogBridge(f2, bot2, codex2, h2);
+  await c2.tick();
+  h2.value = CAT([CR('t1', { enabled: false }), CR('t2')], 2);
+  bot2.updates.push(msg(2, 'after disable'));
+  await c2.tick();
+  await c2.close();
+  assert.equal(codex2.turns.length, 0);
+  assert.deepEqual(rows(f2, 'inbox').map(r => r.state), ['command', 'unrouted']);
+  assert.match(bot2.sent.at(-1).text, /No active session/);
+});
+
+test('catalog: queued work survives a restart with the same binding but is held after a remap', async t => {
+  for (const rebind of [false, true]) {
+    const file = tempState(t);
+    await enrolled(file, syntheticBot(), syntheticCodex());
+    const holder = { value: CAT([CR('t1'), CR('t2')]) };
+    const bot = syntheticBot([msg(1, '/route t1'), ...[2, 3, 4, 5, 6, 7].map(i => msg(i, `w${i}`))]);
+    const codex = codexLog();
+    const before = catalogBridge(file, bot, codex, holder);
+    await before.tick();
+    await before.close();
+    assert.equal(rows(file, 'inbox').at(-1).state, 'queued');
+
+    if (rebind) holder.value = CAT([CR('t1', { threadId: 'thread-moved' }), CR('t2')], 2);
+    const after = catalogBridge(file, bot, codex, holder);
+    await after.tick();
+    await after.close();
+    assert.equal(rows(file, 'inbox').at(-1).state, rebind ? 'held_route' : 'done');
+    assert.deepEqual(codex.turns, (rebind ? [2, 3, 4, 5, 6] : [2, 3, 4, 5, 6, 7]).map(i => ['thread-t1', `w${i}`]));
+  }
+});
+
+test('catalog: a reply preserves its session after a switch and cannot follow a remapped binding', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const holder = { value: CAT([CR('t1'), CR('t2')]) };
+  const bot = syntheticBot([msg(1, '/route t1'), msg(2, 'first')]);
+  const codex = codexLog();
+  const b = catalogBridge(file, bot, codex, holder);
+  const replyTo = (id, text) => {
+    const update = msg(id, text);
+    update.message.reply_to_message = { message_id: 2 };
+    return update;
+  };
+
+  await b.tick();
+  bot.updates.push(msg(3, '/route t2'), replyTo(4, 'follow-up'), msg(5, 'active session'));
+  await b.tick();
+  holder.value = CAT([CR('t1', { threadId: 'thread-moved' }), CR('t2')], 2);
+  bot.updates.push(replyTo(6, 'unavailable binding'));
+  await b.tick();
+  await b.close();
+
+  assert.deepEqual(codex.turns.sort(), [['thread-t1', 'first'], ['thread-t1', 'follow-up'], ['thread-t2', 'active session']]);
+  assert.equal(rows(file, 'inbox').at(-1).state, 'unrouted');
+  assert.match(bot.sent.at(-1).text, /no current session binding/);
+});
+
+test('catalog: normal input is queued regardless of the 5 minute backlog; future or non-integer dates are rejected', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const holder = { value: CAT([CR('t1')]) };
+  const bot = syntheticBot([
+    msg(1, '/route t1', { dateOffset: -3600 }), msg(5, 'old backlog', { dateOffset: -3500 }), msg(2, 'future', { dateOffset: 120 }),
+    { update_id: 3, message: { text: 'nan date', date: 'x', chat: { id: 111, type: 'private' }, from: { id: 222, is_bot: false } } },
+    msg(6, 'fresh')
+  ]);
+  const codex = codexLog();
+  const b = catalogBridge(file, bot, codex, holder);
+  await b.tick();
+  await b.close();
+  assert.deepEqual(codex.turns, [['thread-t1', 'old backlog'], ['thread-t1', 'fresh']]);
+  // Legacy chat bindings also retain authorized input.
+  const f2 = tempState(t);
+  await enrolled(f2, syntheticBot(), syntheticCodex());
+  const b2 = open(f2, syntheticBot([msg(1, 'legacy backlog', { dateOffset: -400 })]), codex);
+  await b2.tick();
+  await b2.close();
+  assert.deepEqual(codex.turns.at(-1), [route.threadId, 'legacy backlog']);
+});
+
+test('catalog: forged input cannot select, list, or reach a route (wrong user/chat/bot/group/command shapes)', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const holder = { value: CAT([CR('t1'), CR('t2')]) };
+  const bot = syntheticBot([
+    msg(1, '/route t2', { from: 999 }), msg(2, '/routes', { chat: 999 }), msg(3, '/route t1'),
+    { update_id: 4, message: { text: '/route t2', date: Math.floor(NOW / 1000), chat: { id: 111, type: 'group' }, from: { id: 222, is_bot: false } } },
+    { update_id: 5, message: { text: '/route t2', date: Math.floor(NOW / 1000), chat: { id: 111, type: 'private' }, from: { id: 222, is_bot: true } } },
+    msg(6, '/route t2 extra'), msg(7, '/ROUTE t2'), msg(8, '/route  t2'), msg(9, '/route t2@bot'), msg(10, 'text')
+  ]);
+  const codex = codexLog();
+  const b = catalogBridge(file, bot, codex, holder);
+  await b.tick();
+  await b.close();
+  assert.deepEqual(codex.turns, [['thread-t1', 'text']]);
+  assert.deepEqual(raw(file, 'SELECT route_key FROM route_choice'), [{ route_key: 't1' }]);
+});
+
+test('catalog: unauthorized, ambiguous, rolled back, removed and invalid catalogs fail closed without losing state', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const holder = { value: CAT([CR('t1'), CR('t2')], 3) };
+  const bot = syntheticBot([msg(1, '/route t1'), msg(2, 'a')]);
+  const codex = codexLog();
+  const b = catalogBridge(file, bot, codex, holder);
+  await b.tick();
+  assert.equal(codex.turns.length, 1);
+  bot.updates.push(msg(3, 'b'));
+  const expect = async (value, c) => {
+    holder.value = value;
+    await assert.rejects(() => b.tick(), e => e.code === c);
+    assert.equal(codex.turns.length, 1); // nothing ran, no silent fallback to the enrolled thread
+  };
+  await expect(undefined, 'catalog_missing');
+  await expect({ schemaVersion: 1 }, 'catalog_invalid');
+  await expect(CAT([CR('t1'), CR('t2')], 2), 'catalog_rollback');
+  await expect(CAT([CR('t1', { label: 'changed' }), CR('t2')], 3), 'catalog_conflict');
+  await expect(CAT([CR('t1', { chatId: 777, userId: 888 })], 4), 'catalog_unauthorized');
+  await expect(CAT([CR('t1', { userId: 999 })], 4), 'catalog_ambiguous');
+  holder.value = CAT([CR('t1'), CR('t2')], 3);
+  await b.tick(); // restored: resumes at the persisted offset, work not lost
+  assert.deepEqual(codex.turns.at(-1), ['thread-t1', 'b']);
+  await b.close();
+  // a bridge opened without any catalog source after use must refuse to run
+  assert.throws(() => open(file, syntheticBot(), syntheticCodex()), e => e.code === 'catalog_required');
+});
+
+test('catalog: enrolment pin is wrapped for downgrade protection without changing the enrolled identity', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const before = raw(file, "SELECT k,v FROM meta WHERE k IN ('route','enrolled') ORDER BY k");
+  const holder = { value: CAT([CR('t1')]) };
+  const bot = syntheticBot([msg(1, 'x')]);
+  const b = catalogBridge(file, bot, codexLog(), holder);
+  await b.tick();
+  await b.close();
+  const after = raw(file, "SELECT k,v FROM meta WHERE k IN ('route','enrolled') ORDER BY k");
+  assert.deepEqual(after, [before[0], { k: 'route', v: JSON.stringify(['catalog1', before[1].v]) }]);
+  assert.equal(fs.existsSync(`${file}.enrolled`), true);
+  assert.throws(() => catalogBridge(file, syntheticBot(), codexLog(), holder, { enroll: true }), e => e.code === 'already_enrolled_or_state_lost');
+  assert.throws(() => createBridge({ file, bot: syntheticBot(), codex: codexLog(), route: { ...route, chatId: 5 }, catalog: () => holder.value }), e => e.code === 'route_mismatch');
+});
+
+test('catalog: legacy unstamped queued rows stay held and are never run; started work is never retried', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const db = new DatabaseSync(file);
+  db.exec(`INSERT INTO inbox(update_id,text,state) VALUES (1,'legacy','queued');
+    INSERT INTO inbox(update_id,text,state,route_id,queued_at,started_at) VALUES (2,'started','queued','r0',${NOW - 1000},${NOW - 900});
+    INSERT INTO inbox(update_id,text,state,route_id,queued_at) VALUES (3,'running','running','r0',${NOW - 1000})`);
+  db.close();
+  const holder = { value: CAT([CR('t1')]) };
+  const codex = codexLog();
+  const b = catalogBridge(file, syntheticBot(), codex, holder);
+  await b.tick();
+  await b.close();
+  assert.deepEqual(codex.turns, []);
+  assert.deepEqual(rows(file, 'inbox').map(r => r.state), ['ambiguous', 'ambiguous', 'ambiguous']);
+});
+
+test('authorized backlog is processed once; future, foreign and unsupported commands are skipped', async t => {
+  const file = tempState(t);
+  await enrolled(file, syntheticBot(), syntheticCodex());
+  const bot = syntheticBot([
+    msg(1, 'old backlog', { dateOffset: -400 }),
     msg(2, 'from future', { dateOffset: 120 }),
     msg(3, 'wrong chat', { chat: 999 }),
     msg(4, 'wrong user', { from: 999 }),
     msg(5, '/command'),
     msg(6, 'fresh')
-  ];
-  const bot = syntheticBot(updates);
+  ]);
   const codex = syntheticCodex();
   const first = open(file, bot, codex);
   await first.tick();
   await first.close();
-  assert.deepEqual(codex.turns, ['fresh']);
-  assert.deepEqual(bot.sent, [{ chat_id: route.chatId, text: 'synthetic reply' }]);
-  assert.deepEqual(rows(file, 'inbox'), [{ update_id: 6, state: 'done' }]);
 
-  // Telegram redelivers everything regardless of offset; the persisted watermark must still reject it.
   bot.ignoreOffset = true;
   const second = open(file, bot, codex);
   await second.tick();
   await second.close();
   assert.equal(bot.offsets.at(-1), 7);
-  assert.deepEqual(codex.turns, ['fresh']);
-  assert.equal(bot.sent.length, 1);
-  assert.deepEqual(rows(file, 'inbox'), [{ update_id: 6, state: 'done' }]);
+  assert.deepEqual(codex.turns, ['old backlog', 'fresh']);
+  assert.equal(bot.sent.length, 2);
+  assert.deepEqual(rows(file, 'inbox'), [{ update_id: 1, state: 'done' }, { update_id: 6, state: 'done' }]);
 });

@@ -258,6 +258,207 @@ namespace ABrosko.DesktopHub
             n.Width = Theme.S(120);
             return n;
         }
+
+        // Read-only details list with a themed header. widths are CSS px for the leading columns; the last
+        // column is sized by FillLastColumn once the list has its bounds.
+        public static ListView MakeList(int[] widths, params string[] columns)
+        {
+            ListView v = new ListView();
+            v.View = View.Details;
+            v.FullRowSelect = true;
+            v.MultiSelect = false;
+            v.HideSelection = false;
+            v.HeaderStyle = ColumnHeaderStyle.Nonclickable;
+            v.BorderStyle = BorderStyle.FixedSingle;
+            v.Font = Theme.Font(Theme.FsSmall, false);
+            v.BackColor = Theme.P.Surface;
+            v.ForeColor = Theme.P.Text;
+            for (int i = 0; i < columns.Length; i++)
+                v.Columns.Add(columns[i], Theme.S(i < widths.Length ? widths[i] : 120));
+            v.OwnerDraw = true;
+            v.DrawColumnHeader += delegate(object sender, DrawListViewColumnHeaderEventArgs e)
+            {
+                Palette p = Theme.P;
+                Rectangle r = e.Bounds;
+                using (SolidBrush b = new SolidBrush(p.Raised)) e.Graphics.FillRectangle(b, r);
+                using (Pen pen = new Pen(p.Border)) e.Graphics.DrawLine(pen, r.Left, r.Bottom - 1, r.Right, r.Bottom - 1);
+                Rectangle t = new Rectangle(e.Bounds.Left + Theme.S(6), e.Bounds.Top, Math.Max(1, e.Bounds.Width - Theme.S(8)), e.Bounds.Height);
+                TextRenderer.DrawText(e.Graphics, e.Header.Text, Theme.Font(Theme.FsSmall, true), t, p.Muted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            };
+            v.DrawItem += delegate(object sender, DrawListViewItemEventArgs e) { e.DrawDefault = true; };
+            v.DrawSubItem += delegate(object sender, DrawListViewSubItemEventArgs e) { e.DrawDefault = true; };
+            // Follows the client width, so the last column gives way when the vertical scrollbar appears.
+            v.ClientSizeChanged += delegate { FillLastColumn(v); };
+            return v;
+        }
+
+        // The last column takes the rest of the client width, so the header has no unthemed remainder.
+        public static void FillLastColumn(ListView v)
+        {
+            if (v.Columns.Count == 0) return;
+            int used = 0;
+            for (int i = 0; i < v.Columns.Count - 1; i++) used += v.Columns[i].Width;
+            int room = Math.Max(Theme.S(60), v.ClientSize.Width - used);
+            ColumnHeader last = v.Columns[v.Columns.Count - 1];
+            if (last.Width != room) last.Width = room;
+        }
+    }
+
+    // Fixed-size settings dialog laid out top-down by its constructor. Shared by the route catalog and the
+    // quota automation dialogs: themed controls, tab order in creation order, and a prompt before unsaved
+    // changes are dropped.
+    internal abstract class HubDialog : Form
+    {
+        protected readonly int pad, gap;
+        protected bool dirty;
+        private int tab;
+
+        protected HubDialog(string title)
+        {
+            pad = Theme.S(Theme.Pad);
+            gap = Theme.S(10);
+            Text = title;
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = Theme.P.Ground;
+            ForeColor = Theme.P.Text;
+            Font = Theme.Font(Theme.FsBody, false);
+        }
+
+        protected void Place(Control c)
+        {
+            c.TabIndex = tab++;
+            Controls.Add(c);
+        }
+
+        private Label MakeLabel(string text, float px, bool strong, Color color)
+        {
+            Label l = new Label();
+            l.AutoSize = false;
+            l.UseMnemonic = false;
+            l.Text = text;
+            l.Font = Theme.Font(px, strong);
+            l.ForeColor = color;
+            l.BackColor = Theme.P.Ground;
+            return l;
+        }
+
+        // Wrapping small text sized to its content.
+        protected Label AddText(string text, int x, int y, int w, Color color)
+        {
+            Label l = MakeLabel(text, Theme.FsSmall, false, color);
+            Size m = TextRenderer.MeasureText(text, l.Font, new Size(Math.Max(1, w - Theme.S(10)), 100000),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            l.SetBounds(x, y, w, m.Height + Theme.S(4));
+            Place(l);
+            return l;
+        }
+
+        protected Label AddHeading(string text, int x, int y, int w)
+        {
+            Label l = MakeLabel(text, Theme.FsBody, true, Theme.P.Text);
+            l.AutoEllipsis = true;
+            l.SetBounds(x, y, w, Theme.S(22));
+            Place(l);
+            return l;
+        }
+
+        protected Label AddCaption(string text, int x, int y, int w)
+        {
+            Label l = MakeLabel(text, Theme.FsSmall, true, Theme.P.Muted);
+            l.AutoEllipsis = true;
+            l.SetBounds(x, y, w, Theme.S(20));
+            Place(l);
+            return l;
+        }
+
+        // Small text of a fixed size whose content changes while the dialog is open.
+        protected Label AddNote(int x, int y, int w, int h)
+        {
+            Label l = MakeLabel("", Theme.FsSmall, false, Theme.P.Muted);
+            l.SetBounds(x, y, w, h);
+            Place(l);
+            return l;
+        }
+
+        // Caption above the input; the caller advances y from the returned control.
+        protected TextBox AddField(string label, int x, int y, int w, int maxLength)
+        {
+            Label l = AddCaption(label, x, y, w);
+            TextBox box = Ui.MakeTextBox(w, maxLength);
+            box.Location = new Point(x, l.Bottom + Theme.S(2));
+            box.AccessibleName = label;
+            Place(box);
+            return box;
+        }
+
+        protected ComboBox AddCombo(string label, int x, int y, int w, params string[] items)
+        {
+            Label l = AddCaption(label, x, y, w);
+            ComboBox box = Ui.MakeCombo(w, items);
+            box.Location = new Point(x, l.Bottom + Theme.S(2));
+            box.AccessibleName = label;
+            Place(box);
+            return box;
+        }
+
+        protected CheckBox AddCheck(string text, int x, int y, int w, bool small)
+        {
+            CheckBox c = new CheckBox();
+            c.UseMnemonic = false;
+            c.AutoSize = false;
+            c.AutoEllipsis = true;
+            c.Text = text;
+            c.Font = Theme.Font(small ? Theme.FsSmall : Theme.FsBody, false);
+            c.ForeColor = Theme.P.Text;
+            c.BackColor = Theme.P.Ground;
+            c.AccessibleName = text;
+            c.SetBounds(x, y, w, Theme.S(small ? 24 : 26));
+            Place(c);
+            return c;
+        }
+
+        protected static void SetLocked(TextBox box, bool locked)
+        {
+            box.ReadOnly = locked;
+            box.TabStop = !locked;
+            box.BackColor = locked ? Theme.P.Raised : Theme.P.Surface;
+        }
+
+        protected static void Say(Label target, string text, bool problem)
+        {
+            target.ForeColor = problem ? Theme.P.Negative : Theme.P.Muted;
+            target.Text = text;
+        }
+
+        // Fits small screens: the dialog scrolls instead of growing past the work area.
+        protected void Finish(int width, int bottom)
+        {
+            int limit = Screen.PrimaryScreen.WorkingArea.Height - Theme.S(72);
+            if (bottom > limit)
+            {
+                AutoScroll = true;
+                ClientSize = new Size(width + 2 * pad + SystemInformation.VerticalScrollBarWidth, Math.Max(Theme.S(240), limit));
+            }
+            else ClientSize = new Size(width + 2 * pad, bottom);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            // A modal dialog closed through a button's DialogResult reports CloseReason.None.
+            if (dirty && (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None))
+            {
+                if (MessageBox.Show(this, L.T("dialog.discard"), Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                    dirty = false;
+                else e.Cancel = true;
+            }
+            base.OnFormClosing(e);
+        }
     }
 
     // Top-down layout in one readable column; all metrics are DPI-scaled tokens. The column is --content-w wide

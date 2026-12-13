@@ -44,7 +44,7 @@ test('enrollment discards old updates; only new text is dispatched both ways', a
     { update_id: 8, message: { chat: { id: 111, type: 'private' }, from: { id: 111 }, photo: [] } },
     { update_id: 9, edited_message: { text: 'e' } },
     msg(10, 'bot', { from: { id: 111, is_bot: true } }),
-    msg(11, 'expired', { date: 1 }),
+    msg(11, 'impossible future date', { date: Math.floor(Date.now() / 1000) + 60 }),
     msg(12, '  /approve yes')
   );
   await br.tick();

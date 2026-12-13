@@ -202,3 +202,80 @@ test('opt-in multi-route worker (schema 2): one poll feeds two chats/threads and
   assert.equal(await main([...args, '--once'], deps), 1);
   assert.equal(turns.length, 2);
 });
+
+test('route catalog through the worker: two sessions on one private chat, restart, then fail closed when removed', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hub-bridge-catalog-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(dir, 'settings.json'), JSON.stringify({
+    schemaVersion: 1, delivery: { enabled: true },
+    routes: { telegram: { enabled: true, tokenRef, routeKey: 'tg-sample' }, codex: { enabled: true, routeKey: 'cx-sample' } },
+  }));
+  await fs.writeFile(path.join(dir, 'bridge-route.json'), JSON.stringify({
+    schemaVersion: 1, chatId, userId: chatId, threadId, codexPath: path.join(dir, 'fake-codex.exe'),
+    telegramRouteKey: 'tg-sample', codexRouteKey: 'cx-sample', workspacePath: dir,
+  }));
+  const catalogFile = path.join(dir, 'route-catalog.json');
+  const entry = (key, th) => ({ key, label: `Session ${key}`, chatId, userId: chatId, threadId: th, enabled: true });
+  const writeCatalog = (revision, routes) => fs.writeFile(catalogFile, JSON.stringify({ schemaVersion: 1, revision, routes }));
+
+  const updates = [update(5, 'previous')];
+  const sends = [];
+  const turns = [];
+  const deps = {
+    env: { [tokenRef]: token }, out: () => {}, acquire: async () => ({ release: async () => {} }),
+    fetch: async (target, call) => {
+      const url = new URL(target);
+      const body = JSON.parse(call.body);
+      if (url.pathname.endsWith('/getUpdates')) {
+        const batch = body.offset === -1 ? updates.slice(-1) : updates.filter(x => x.update_id >= body.offset);
+        return new Response(JSON.stringify({ ok: true, result: batch }));
+      }
+      sends.push(body);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 17 } }));
+    },
+    spawn: () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter(); child.stdin = new EventEmitter();
+      child.stdin.end = () => {}; child.kill = () => true;
+      let thread = null;
+      const send = msg => setImmediate(() => child.stdout.emit('data', Buffer.from(JSON.stringify(msg) + '\n')));
+      child.stdin.write = value => {
+        const m = JSON.parse(value);
+        if (m.method === 'initialize') send({ id: m.id, result: {} });
+        if (m.method === 'thread/resume') { thread = m.params.threadId; send({ id: m.id, result: { thread: { id: thread } } }); }
+        if (m.method === 'turn/start') {
+          turns.push({ thread, text: m.params.input[0].text });
+          send({ id: m.id, result: { turn: { id: 'turn-x' } } });
+          send({ method: 'item/completed', params: { threadId: thread, turnId: 'turn-x', item: { type: 'agentMessage', id: 'm1', text: `from ${thread}` } } });
+          send({ method: 'turn/completed', params: { threadId: thread, turn: { id: 'turn-x', status: 'completed' } } });
+        }
+        return true;
+      };
+      return child;
+    },
+  };
+  const args = ['--state-dir', dir];
+  assert.equal(await main([...args, '--enroll'], deps), 0);
+
+  await writeCatalog(1, [entry('t1', 'thread-t1'), entry('t2', 'thread-t2')]);
+  updates.push(update(6, '/route t1'), update(7, 'one'), update(8, '/route t2'), update(9, 'two'));
+  assert.equal(await main([...args, '--once'], deps), 0);
+  assert.deepEqual(turns, [{ thread: 'thread-t1', text: 'one' }, { thread: 'thread-t2', text: 'two' }]);
+  assert.deepEqual(sends.map(s => s.chat_id), [chatId, chatId, chatId, chatId]);
+  assert.equal(turns.some(x => x.thread === threadId), false); // the enrolled thread is never used silently
+
+  updates.push(update(10, 'after restart'));
+  assert.equal(await main([...args, '--once'], deps), 0);
+  assert.deepEqual(turns.at(-1), { thread: 'thread-t2', text: 'after restart' });
+  assert.equal(turns.length, 3);
+
+  // removed catalog after use: fail closed, no fallback to the enrolled thread
+  await fs.rm(catalogFile);
+  updates.push(update(11, 'must not run'));
+  assert.equal(await main([...args, '--once'], deps), 1);
+  assert.equal(turns.length, 3);
+  // a catalog naming an unenrolled chat is refused
+  await writeCatalog(2, [{ ...entry('t1', 'thread-t1'), chatId: 999, userId: 999 }]);
+  assert.equal(await main([...args, '--once'], deps), 1);
+  assert.equal(turns.length, 3);
+});

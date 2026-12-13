@@ -85,7 +85,21 @@ function createRateLimitProbe({ request, profileId, clock = Date.now, timeoutMs 
 // Opt-in stdio transport. The optional latest-turn read requests no conversation items.
 // channelFactory() -> { setHandlers({onMessage,onClose}), send(obj), close() } (same shape as app-server.cjs).
 // Without channelFactory, pass codexPath (absolute) + codexHome (the DEDICATED profile home).
-function createAppServerRequest({ channelFactory, codexPath, codexHome, codexEnv, spawn, timeoutMs = 15000, clientInfo, allowLatestTurn = false } = {}) {
+//
+// Read-only task facts (allowTaskFacts: true) additionally permit exactly these fixed-shape reads and nothing else:
+//   account/read      -> {refreshToken:false}
+//   thread/read       -> {threadId, includeTurns:false}
+//   thread/list       -> {archived:<bool>, currentAccountOnly:true, includedThreadIds:[threadId], limit:1}
+//   thread/turns/list -> {threadId, limit:1, sortDirection:'desc', itemsView:'notLoaded'}   (also via allowLatestTurn)
+// Callers pass only {threadId} (and {archived} for thread/list); every other parameter is fixed here.
+const validThreadId = (t) => typeof t === 'string' && t.trim() !== '' && t.length <= 256;
+const FACT_ARGS = {
+  'account/read': () => ({ refreshToken: false }),
+  'thread/read': (p) => (validThreadId(p?.threadId) ? { threadId: p.threadId, includeTurns: false } : null),
+  'thread/list': (p) => (validThreadId(p?.threadId) && typeof p.archived === 'boolean'
+    ? { archived: p.archived, currentAccountOnly: true, includedThreadIds: [p.threadId], limit: 1 } : null)
+};
+function createAppServerRequest({ channelFactory, codexPath, codexHome, codexEnv, spawn, timeoutMs = 15000, clientInfo, allowLatestTurn = false, allowTaskFacts = false } = {}) {
   let factory = channelFactory;
   if (!factory) {
     if (typeof codexPath !== 'string' || !isAbsolute(codexPath) || typeof codexHome !== 'string' || !isAbsolute(codexHome)) {
@@ -96,13 +110,16 @@ function createAppServerRequest({ channelFactory, codexPath, codexHome, codexEnv
   const info = { name: 'abrosko_desktop_hub', title: 'Abrosko Desktop Hub', version: '1', ...(clientInfo || {}) };
   return function request(method, params) {
     return new Promise((resolve, reject) => {
-      if (method !== METHOD && (!allowLatestTurn || method !== TURNS_METHOD)) return reject(codeErr('RATE_LIMIT_METHOD_FORBIDDEN'));
-      if (method === TURNS_METHOD && (typeof params?.threadId !== 'string' || !params.threadId.trim() || params.threadId.length > 256)) {
-        return reject(codeErr('RATE_LIMIT_METHOD_FORBIDDEN'));
+      const turnsOk = method === TURNS_METHOD && (allowLatestTurn || allowTaskFacts);
+      const factOk = allowTaskFacts && Object.prototype.hasOwnProperty.call(FACT_ARGS, method);
+      if (method !== METHOD && !turnsOk && !factOk) return reject(codeErr('RATE_LIMIT_METHOD_FORBIDDEN'));
+      if (turnsOk && !validThreadId(params?.threadId)) return reject(codeErr('RATE_LIMIT_METHOD_FORBIDDEN'));
+      let args;
+      if (turnsOk) args = { threadId: params.threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' };
+      else if (factOk) {
+        args = FACT_ARGS[method](params);
+        if (args === null) return reject(codeErr('RATE_LIMIT_METHOD_FORBIDDEN'));
       }
-      const args = method === TURNS_METHOD
-        ? { threadId: params.threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }
-        : undefined;
       let channel;
       try { channel = factory(); } catch { return reject(codeErr('RATE_LIMIT_SPAWN_FAILED')); }
       let settled = false, nextId = 1, count = 0;

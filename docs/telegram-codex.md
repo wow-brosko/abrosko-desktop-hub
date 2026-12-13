@@ -69,26 +69,63 @@ Rolling back means using the old directory with its schema 1 file.
 **Restart rules.** Rows are claimed (`running`, `sending`) before any side effect.
 After a restart: `running` and `sending` become `ambiguous` and are never rerun or
 resent. A `queued` row that carries a route, a queue timestamp and no start marker
-is kept with its original timestamp if it is within the 5-minute freshness window;
-older rows become `expired`; rows that are unstamped (written by an older build),
+is kept with its original timestamp. Rows that are unstamped (written by an older build),
 bound to an unknown route, or dated in the future become `ambiguous`. Outbound
 `pending` rows are retried only if stamped, fresh (10 minutes) and from a known
 route; otherwise they are `held`. Existing schema 1 databases gain nullable columns
 on open; their older rows have no stamp, so they are held as before.
 
-## Quota automation (opt-in, observation only)
+## Several sessions behind one private chat (optional `route-catalog.json`)
+
+`<state-dir>/route-catalog.json` is optional and never created by the worker:
+
+```json
+{ "schemaVersion": 1, "revision": 1,
+  "routes": [ { "key": "t1", "label": "Docs", "chatId": 111, "userId": 111, "threadId": "...", "enabled": true } ] }
+```
+
+- 1 to 32 routes. `key` matches `[a-z][a-z0-9_-]{0,31}`, `label` is plain text up to 64
+  characters, `revision` is an integer of 1 or more. Unknown fields, duplicate keys, a thread
+  used twice, or one chat with two users make the file invalid.
+- The catalog only chooses threads for chat/user pairs that `bridge-route.json` and the
+  pinned database already authorize. It cannot add a chat, a user or a bot. The
+  enrolled identities, offset and earlier rows are retained. The
+  database pin gains a catalog marker on first activation so earlier runtimes
+  cannot consume it. For rollback, reconcile post-transition positions and
+  acknowledgments before starting an earlier runtime against its own state.
+- In that private chat `/routes` lists enabled sessions and `/route <key>` selects one.
+  The choice is stored per chat in the same transaction that advances the offset. Updates
+  are applied in ascending ID order, so a selection affects only later messages. A single
+  enabled route is selected automatically; with several there is no guess and plain text
+  gets a reply asking for `/route <key>`. `/chats` and `/chat <key>` are aliases.
+  Replying to a delivered Codex answer uses its original session. Replies with a stale
+  or unknown association receive a prompt to choose a current session.
+- Accepted text is bound to its key, thread, chat, user, bot/account and catalog revision.
+  If the route is later disabled, rebound or removed the work is marked `held_route` and
+  never redirected. A stored choice stops applying after such a change until chosen again.
+- Once a catalog has been used, a missing, invalid, unauthorized, ambiguous or lower-revision
+  file (or the same revision with different content) stops the cycle with a
+  `catalog_*` code. There is no fallback to the enrolled thread.
+- Authorized text and session selections are processed in Telegram update order after downtime.
+  Dates too far in the future and invalid dates are rejected. Once queued, an ordinary user
+  message with a current binding stays eligible for delivery. Uncertain old rows are held,
+  stale outgoing notifications expire, and previously started work is never retried.
+
+## Quota automation (opt-in)
 
 Off by default. Without `<state-dir>/automation.json` the worker loads nothing, opens
 no database, runs no extra process and prints nothing new.
 
 ```json
-{ "schemaVersion": 1, "enabled": true, "mode": "observe", "chats": [111],
-  "delayMs": 180000, "prompt": "...", "probeIntervalMs": 60000 }
+{ "schemaVersion": 2, "revision": 1, "enabled": true, "mode": "observe",
+  "routes": [{ "key": "t1", "enabled": true, "delayMs": 180000 }],
+  "prompt": "Continue the current task.", "probeIntervalMs": 60000 }
 ```
 
-- `chats` are exact chat IDs that are already enrolled in `bridge-route.json` (1 to 8).
-  Unknown keys, unknown chats, duplicates, unsafe prompts or out-of-range values make
-  the file invalid. Keep the file private; it is re-read and re-validated every loop.
+- Open quota automation from the Codex or Delivery page. Select up to eight bound
+  sessions, with an optional delay, prompt and conditions per session.
+  Settings are local and re-read on every loop. Schema 1 stays observation-only
+  and requires an unambiguous single session per selected chat.
 - The worker reads `account/rateLimits/read` from the dedicated Codex profile.
   After stable recovery, it checks the last turn in each selected thread
   using `thread/turns/list` without loading conversation items. A plan is bound to
@@ -96,11 +133,17 @@ no database, runs no extra process and prints nothing new.
   stores settings, plans and history in `automation.sqlite`.
 - Removing the file, `enabled: false` or an invalid file turns the stored config OFF
   and cancels every planned or blocked plan. Cancelled plans are never replayed.
-- Output codes: `automation_observing`, `automation_off`, `automation_invalid`,
-  `automation_unavailable`, `automation_error`.
-
-Due plans stay `blocked`. Automatic dispatch requires a fresh check of the turn,
-thread state, account and manual continuation immediately before execution.
+- Observation leaves due plans held. Dispatch additionally requires the explicit
+  profile execution mode. It checks that both quota windows are available, the same
+  account owns the selected, idle and unarchived thread, and the newest turn is the
+  exact one that failed due to a usage limit. It rechecks before `turn/start` and
+  yields to queued user commands. Existing sandbox and approval policies apply.
+- A persistent claim prevents the same interrupted turn from being continued twice
+  by Hub, even across a restart or later quota episode. The App Server checks and
+  `turn/start` are separate calls. An action started concurrently in a different
+  client can race that last check. Unconfirmed starts are held for reconciliation.
+- `automation-status.json` exposes bounded, local plan history and opaque references
+  for cancelling pending plans. Keep it and `automation.sqlite` private.
 
 ## Проверка и перепривязка
 

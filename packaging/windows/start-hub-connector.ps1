@@ -113,12 +113,13 @@ function ConvertTo-ProcessArgument([string]$Value) {
 
 # Keep these codes in sync with WORKER_ERROR_CODES in packages/runtime/run.cjs.
 function Get-RelayLine([string]$Line) {
-    if (@('config_ok', 'enrolled', 'once_ok', 'running', 'stopped', 'automation_observing', 'automation_off', 'automation_invalid', 'automation_unavailable', 'automation_error') -ccontains $Line) { return $Line }
+    if (@('config_ok', 'enrolled', 'once_ok', 'running', 'stopped', 'automation_observing', 'automation_dispatch_armed', 'automation_off', 'automation_invalid', 'automation_unavailable', 'automation_error') -ccontains $Line) { return $Line }
     if ($Line -cnotmatch '^(?:error|paused|retry) ([a-z0-9_]+)$') { return $null }
     $code = $Matches[1]
     $codes = @(
         'already_enrolled_or_state_lost', 'api_error', 'bad_bot', 'bad_codex', 'bad_file', 'bad_json',
-        'bad_offset', 'bad_response', 'bad_result', 'bad_route', 'bad_send', 'bad_token', 'closed',
+        'bad_offset', 'bad_response', 'bad_result', 'bad_route', 'bad_send', 'bad_token', 'closed', 'catalog_invalid', 'catalog_missing', 'catalog_unauthorized', 'catalog_ambiguous',
+        'catalog_rollback', 'catalog_conflict', 'catalog_required',
         'codex_disabled', 'config_changed', 'delivery_disabled', 'enrollment_required',
         'execution_mode_invalid', 'fence_missing', 'file_invalid', 'file_missing', 'file_too_large',
         'file_unreadable', 'http_4xx', 'http_error', 'internal_error', 'json_invalid',

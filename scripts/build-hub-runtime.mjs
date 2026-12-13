@@ -14,7 +14,10 @@ export const ENTRY = 'packages/runtime/run.cjs';
 export const MODULES = [
   'packages/runtime/run.cjs',
   'packages/runtime/child-env.cjs',
+  'packages/runtime/route-catalog.cjs',
   'packages/runtime/automation-runtime.cjs',
+  'packages/runtime/automation-facts.cjs',
+  'packages/runtime/automation-status.cjs',
   'packages/automation/automation-config.cjs',
   'packages/automation/automation-scheduler.cjs',
   'packages/automation/quota-observer.cjs',
@@ -27,7 +30,7 @@ export const MODULES = [
   'packages/core/contracts.cjs'
 ];
 export const BUILTINS = [
-  'node:fs', 'node:path', 'node:crypto', 'node:child_process', 'node:net', 'node:string_decoder', 'node:sqlite'
+  'node:fs', 'node:path', 'node:crypto', 'node:child_process', 'node:net', 'node:string_decoder', 'node:sqlite', 'node:util'
 ];
 
 const REQUIRE_ANY = /(?<![\w$.])require\s*\(\s*([^)]*)\)/g;
