@@ -93,11 +93,94 @@ function preflight({ source, target, cursor, compare = false } = {}) {
   return result;
 }
 
-module.exports = { preflight };
+// ---- Legacy byte-position preflight (second dry-run mode) ----
+// legacy: path to a JSON fixture; root object keyed by canonical lowercase route UUID -> {file, offset, ...}.
+// Reserved metadata sections (e.g. "pending") are skipped. The `file` value is only type-checked; it is never
+// resolved, opened, or echoed. manifest: caller-supplied plain object { <route uuid>: <byte size integer> }.
+// Output: aggregate counts and stable reason codes only. ok=true only if every route is well-formed,
+// has a manifest size, and offset <= size.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const RESERVED = new Set(['pending']);
+const MAX_LEGACY_BYTES = 1048576;
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
+
+function readLegacy(file, kind = 'legacy') {
+  let raw;
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      if (!fs.fstatSync(fd).isFile()) return { reason: kind + '_invalid_shape' };
+      const buffer = Buffer.alloc(MAX_LEGACY_BYTES + 1);
+      const read = fs.readSync(fd, buffer, 0, buffer.length, 0);
+      if (read === buffer.length) return { reason: kind + '_too_large' };
+      raw = buffer.subarray(0, read).toString('utf8');
+    } finally { fs.closeSync(fd); }
+  } catch { return { reason: kind + '_missing' }; }
+  let j;
+  try { j = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { return { reason: kind + '_invalid_json' }; }
+  if (!isObj(j)) return { reason: kind + '_invalid_shape' };
+  return { root: j };
+}
+
+function preflightLegacy({ legacy, manifest } = {}) {
+  const result = { dry_run: true, network: false, state_applied: false, ok: false, mode: 'legacy_offsets', reasons: [] };
+  if (typeof legacy !== 'string') { result.reasons.push('inputs_missing'); return result; }
+  if (manifest === undefined || manifest === null) { result.reasons.push('manifest_missing'); return result; }
+  if (!isObj(manifest) || !Object.keys(manifest).every((k) => UUID_RE.test(k) && isCount(manifest[k]))) {
+    result.reasons.push('manifest_invalid');
+    return result;
+  }
+  const l = readLegacy(legacy);
+  if (l.reason) { result.reasons.push(l.reason); return result; }
+
+  const c = { routes: 0, valid: 0, malformed: 0, missing_sources: 0, cursor_ahead: 0, ready: 0, reserved_sections: 0, manifest_unreferenced: 0 };
+  const seen = new Set();
+  for (const key of Object.keys(l.root)) {
+    if (RESERVED.has(key)) { c.reserved_sections++; continue; }
+    c.routes++;
+    const e = l.root[key];
+    if (!UUID_RE.test(key) || !isObj(e) || typeof e.file !== 'string' || e.file === '' || !isCount(e.offset)) { c.malformed++; continue; }
+    c.valid++;
+    seen.add(key);
+    if (!own(manifest, key)) { c.missing_sources++; continue; }
+    if (e.offset > manifest[key]) { c.cursor_ahead++; continue; }
+    c.ready++;
+  }
+  for (const k of Object.keys(manifest)) if (!seen.has(k)) c.manifest_unreferenced++;
+  result.legacy = c;
+  if (c.malformed) result.reasons.push('legacy_malformed_entries');
+  if (c.missing_sources) result.reasons.push('legacy_missing_sources');
+  if (c.cursor_ahead) result.reasons.push('legacy_cursor_ahead_of_source');
+  if (!c.routes) result.reasons.push('legacy_no_routes');
+  if (c.manifest_unreferenced) result.reasons.push('legacy_manifest_has_unreferenced_routes');
+  if (own(l.root, 'pending')) {
+    const pending = l.root.pending;
+    if (!isObj(pending)) result.reasons.push('legacy_pending_invalid');
+    else {
+      result.pending_acknowledgements = Object.keys(pending).length;
+      if (result.pending_acknowledgements) result.reasons.push('legacy_pending_requires_reconciliation');
+    }
+  }
+  result.ok = result.reasons.length === 0;
+  return result;
+}
+
+module.exports = { preflight, preflightLegacy };
 
 if (require.main === module) {
   const a = process.argv.slice(2), get = (k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : undefined; };
-  const r = preflight({ source: get('--source'), target: get('--target'), cursor: get('--cursor'), compare: a.includes('--compare') });
+  let r;
+  if (get('--legacy') !== undefined) {
+    const manifestFile = get('--manifest');
+    if (!manifestFile) r = preflightLegacy({ legacy: get('--legacy') });
+    else {
+      const { root, reason } = readLegacy(manifestFile, 'manifest');
+      r = preflightLegacy({ legacy: get('--legacy'), manifest: root });
+      if (reason) r.reasons = [reason];
+    }
+  } else r = preflight({ source: get('--source'), target: get('--target'), cursor: get('--cursor'), compare: a.includes('--compare') });
   process.stdout.write(JSON.stringify(r) + '\n');
   process.exitCode = r.ok ? 0 : 1;
 }

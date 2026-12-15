@@ -43,7 +43,7 @@ namespace ABrosko.DesktopHub
             StartPosition = FormStartPosition.CenterParent;
             BackColor = p.Ground;
             ForeColor = p.Text;
-            Font = Theme.GetFont(Theme.FsBody, false);
+            Font = Theme.Font(Theme.FsBody, false);
 
             // Sokhranit / Podklyuchit i otkryt / Otkryt panel / Otklyuchit
             Button save = Ui.MakeButton(L("Save", "Сохранить"), false);
@@ -151,7 +151,7 @@ namespace ABrosko.DesktopHub
             l.AutoSize = false;
             l.UseMnemonic = false;
             l.Text = text;
-            l.Font = Theme.GetFont(px, strong);
+            l.Font = Theme.Font(px, strong);
             l.ForeColor = Theme.P.Text;
             l.BackColor = Theme.P.Ground;
             l.SetBounds(x, y, width, height);

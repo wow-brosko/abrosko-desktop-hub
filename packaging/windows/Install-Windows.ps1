@@ -30,7 +30,9 @@ if ($Rollback -and $ExpectedManifestSha256) { throw '-ExpectedManifestSha256 is 
 if ($Rollback -and $SourceDir) { throw '-Rollback is offline and takes no -SourceDir.' }
 if (-not $Verify -and -not $Rollback -and -not $SourceDir) { throw '-SourceDir is required.' }
 
-$AllowedFiles = @('ABroskoDesktopHub.exe', 'ConsoleFreeRunner.exe', 'start-hub-connector.ps1')
+$RequiredFiles = @('ABroskoDesktopHub.exe', 'ConsoleFreeRunner.exe', 'start-hub-connector.ps1')
+# hub-runtime.cjs is optional only so older (3-file) packages still verify, install-as-previous and roll back.
+$AllowedFiles = @($RequiredFiles) + 'hub-runtime.cjs'
 $ManifestName = 'manifest.json'
 $MarkerText = 'abrosko-desktop-hub install'
 $Reparse = [IO.FileAttributes]::ReparsePoint
@@ -107,7 +109,7 @@ function Read-Package([string]$dir, [bool]$allowBuildMarker) {
     if ($m.version -isnot [string] -or $m.version -notmatch '^\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?$') { throw 'Bad manifest version.' }
     if ($m.gateway -isnot [bool]) { throw 'Bad manifest gateway flag.' }
     $entries = @($m.files)
-    if ($entries.Count -ne $AllowedFiles.Count) { throw "Manifest must list exactly $($AllowedFiles.Count) files." }
+    if ($entries.Count -lt $RequiredFiles.Count -or $entries.Count -gt $AllowedFiles.Count) { throw "Manifest must list $($RequiredFiles.Count) or $($AllowedFiles.Count) files." }
     $seen = @{}
     $files = @{}
     foreach ($f in $entries) {
@@ -120,6 +122,11 @@ function Read-Package([string]$dir, [bool]$allowBuildMarker) {
         $b = Read-FileLocked (Join-Path $dir $f.path)
         if ($b.Length -ne $f.size -or (Get-Hex $b) -ne $f.sha256) { throw "Hash mismatch: $($f.path)" }
         $files[$f.path] = $b
+    }
+    foreach ($n in $RequiredFiles) { if (-not $files.ContainsKey($n)) { throw "Manifest is missing required file: $n" } }
+    # Every file present on disk must be listed (and hash-verified above).
+    foreach ($e in ([IO.DirectoryInfo]$dir).GetFileSystemInfos()) {
+        if ($e.Name -cin $AllowedFiles -and -not $files.ContainsKey($e.Name)) { throw "File present but not in manifest: $($e.Name)" }
     }
     return [pscustomobject]@{ Version = $m.version; Hash = (Get-Hex $mb); ManifestBytes = $mb; Files = $files }
 }
@@ -229,7 +236,7 @@ try {
         Write-Host 'DRY RUN (no changes). Re-run with -Apply to install.'
         Write-Host "  source   : $SourceDir (verified, version $($src.Version), manifest $($src.Hash))"
         Write-Host "  target   : $appDir"
-        foreach ($n in $AllowedFiles) { Write-Host "  copy     : $n" }
+        foreach ($n in $AllowedFiles) { if ($src.Files.ContainsKey($n)) { Write-Host "  copy     : $n" } }
         Write-Host '  autostart: none; shortcuts: none; registry: untouched; user data untouched'
         return
     }
@@ -255,7 +262,7 @@ try {
     [IO.Directory]::CreateDirectory($stageDir) | Out-Null
     $moved = $false
     try {
-        foreach ($n in $AllowedFiles) { Write-NewFile (Join-Path $stageDir $n) $src.Files[$n] }
+        foreach ($n in $AllowedFiles) { if ($src.Files.ContainsKey($n)) { Write-NewFile (Join-Path $stageDir $n) $src.Files[$n] } }
         Write-NewFile (Join-Path $stageDir $ManifestName) $src.ManifestBytes
         $chk = Read-Package $stageDir $false
         if ($chk.Hash -ne $src.Hash) { throw 'Staged copy does not match source manifest.' }
