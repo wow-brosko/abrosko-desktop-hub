@@ -26,13 +26,28 @@ function accountFingerprint(userId) {
   return crypto.createHmac('sha256', ACCOUNT_HASH_KEY).update(userId).digest('hex').slice(0, 32);
 }
 
-async function readAccount(request) {
-  try {
-    const r = await request('account/read', undefined);
-    if (!isObj(r) || !isObj(r.account)) return null; // signed out / unknown
-    return accountFingerprint(r.userId);
-  } catch { return null; }
+// Fallback identity when userId is absent: only an authenticated structured ChatGPT account with a plausible email.
+// API-key accounts, missing/odd shapes and anything quota-derived yield no identity. Hashed with a different domain
+// prefix ('e:'), so it can never collide with, or be compared to, a userId fingerprint.
+function accountFingerprintFromAccount(account) {
+  if (!isObj(account) || account.type !== 'chatgpt') return null;
+  const e = typeof account.email === 'string' ? account.email.trim().toLowerCase() : '';
+  if (e.length < 3 || e.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(e)) return null;
+  return 'e:' + crypto.createHmac('sha256', ACCOUNT_HASH_KEY).update('chatgpt-email\0' + e).digest('hex').slice(0, 32);
 }
+
+function fingerprintAccountResponse(result) {
+  if (!isObj(result) || !isObj(result.account)) return null;
+  return accountFingerprint(result.userId) || accountFingerprintFromAccount(result.account);
+}
+
+async function readAccount(request) {
+  try { return fingerprintAccountResponse(await request('account/read', { refreshToken: false })); }
+  catch { return null; }
+}
+
+// Fingerprints of different kinds (userId vs email) are incomparable -> null (unknown), never a mismatch.
+const fpKind = (f) => (typeof f === 'string' && f.startsWith('e:') ? 'e' : 'u');
 
 // -> 'idle' | 'active' | null (unknown: notLoaded, systemError, missing, malformed, wrong thread)
 async function readThreadState(request, threadId) {
@@ -79,8 +94,10 @@ async function readNewestTurn(request, threadId) {
   } catch { return null; }
 }
 
-function createTaskFacts({ request, readWindows, resolveRoutes, isSelected }) {
-  if (typeof request !== 'function' || typeof readWindows !== 'function' || typeof resolveRoutes !== 'function' || typeof isSelected !== 'function') {
+// openSession (optional) -> Promise<{ request, close }>: one owned read-only session per verify() batch, always closed
+// in finally (e.g. () => ({ request, close }) built from createAppServerSession). Without it, `request` is used as before.
+function createTaskFacts({ request, openSession, readWindows, resolveRoutes, isSelected }) {
+  if ((typeof request !== 'function' && typeof openSession !== 'function') || typeof readWindows !== 'function' || typeof resolveRoutes !== 'function' || typeof isSelected !== 'function') {
     throw Object.assign(new Error('automation_invalid'), { code: 'automation_invalid' });
   }
   // The scheduler probe. Never throws; every unknown stays null.
@@ -99,11 +116,19 @@ function createTaskFacts({ request, readWindows, resolveRoutes, isSelected }) {
     out.chat = { allowed: live.enabled === true && isSelected(routeId) === true, archived: null };
     if (!bound) return out; // never read facts about a thread other than the planned one
     const threadId = live.threadId;
-    const [fp, turn, state, archived] = await Promise.all([
-      readAccount(request), readNewestTurn(request, threadId), readThreadState(request, threadId), readArchived(request, threadId)
-    ]);
+    let session = null, req = request;
+    if (typeof openSession === 'function') {
+      try { session = await openSession(); req = session && session.request; } catch { req = null; }
+      if (typeof req !== 'function') req = async () => { throw new Error('no_session'); }; // all facts stay unknown
+    }
+    let fp, turn, state, archived;
+    try {
+      [fp, turn, state, archived] = await Promise.all([
+        readAccount(req), readNewestTurn(req, threadId), readThreadState(req, threadId), readArchived(req, threadId)
+      ]);
+    } finally { if (session && typeof session.close === 'function') { try { session.close(); } catch { /* ignore */ } } }
     out.chat.archived = archived;
-    if (fp === null || !okId(snap.account)) out.account = { allowed: null, switchedAndContinued: null };
+    if (fp === null || !okId(snap.account) || fpKind(fp) !== fpKind(snap.account)) out.account = { allowed: null, switchedAndContinued: null };
     else out.account = { allowed: fp === snap.account, switchedAndContinued: false };
     if (turn) {
       // A contradictory idle thread with an in-progress newest turn counts as working.
@@ -120,4 +145,4 @@ function createTaskFacts({ request, readWindows, resolveRoutes, isSelected }) {
   };
 }
 
-module.exports = { createTaskFacts, accountFingerprint, readAccount };
+module.exports = { createTaskFacts, accountFingerprint, accountFingerprintFromAccount, fingerprintAccountResponse, readAccount };

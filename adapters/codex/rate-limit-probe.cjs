@@ -99,64 +99,131 @@ const FACT_ARGS = {
   'thread/list': (p) => (validThreadId(p?.threadId) && typeof p.archived === 'boolean'
     ? { archived: p.archived, currentAccountOnly: true, includedThreadIds: [p.threadId], limit: 1 } : null)
 };
-function createAppServerRequest({ channelFactory, codexPath, codexHome, codexEnv, spawn, timeoutMs = 15000, clientInfo, allowLatestTurn = false, allowTaskFacts = false } = {}) {
-  let factory = channelFactory;
-  if (!factory) {
-    if (typeof codexPath !== 'string' || !isAbsolute(codexPath) || typeof codexHome !== 'string' || !isAbsolute(codexHome)) {
-      throw codeErr('RATE_LIMIT_TRANSPORT_REQUIRED');
-    }
-    factory = () => require('./app-server.cjs').createStdioChannel({ spawn: spawn || require('node:child_process').spawn, codexPath, codexHome, codexEnv, maxLineBytes: 1024 * 1024 });
+function appServerChannelFactory({ channelFactory, codexPath, codexHome, codexEnv, spawn }) {
+  if (channelFactory) return channelFactory;
+  if (typeof codexPath !== 'string' || !isAbsolute(codexPath) ||
+      typeof codexHome !== 'string' || !isAbsolute(codexHome)) {
+    throw codeErr('RATE_LIMIT_TRANSPORT_REQUIRED');
   }
-  const info = { name: 'abrosko_desktop_hub', title: 'Abrosko Desktop Hub', version: '1', ...(clientInfo || {}) };
-  return function request(method, params) {
-    return new Promise((resolve, reject) => {
-      const turnsOk = method === TURNS_METHOD && (allowLatestTurn || allowTaskFacts);
-      const factOk = allowTaskFacts && Object.prototype.hasOwnProperty.call(FACT_ARGS, method);
-      if (method !== METHOD && !turnsOk && !factOk) return reject(codeErr('RATE_LIMIT_METHOD_FORBIDDEN'));
-      if (turnsOk && !validThreadId(params?.threadId)) return reject(codeErr('RATE_LIMIT_METHOD_FORBIDDEN'));
-      let args;
-      if (turnsOk) args = { threadId: params.threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' };
-      else if (factOk) {
-        args = FACT_ARGS[method](params);
-        if (args === null) return reject(codeErr('RATE_LIMIT_METHOD_FORBIDDEN'));
-      }
-      let channel;
-      try { channel = factory(); } catch { return reject(codeErr('RATE_LIMIT_SPAWN_FAILED')); }
-      let settled = false, nextId = 1, count = 0;
-      const pending = new Map();
-      const timer = setTimeout(() => done(codeErr('RATE_LIMIT_TIMEOUT')), timeoutMs);
-      const done = (err, value) => {
-        if (settled) return;
-        settled = true; clearTimeout(timer);
-        for (const p of pending.values()) p.reject(err || codeErr('RATE_LIMIT_CHANNEL_CLOSED'));
-        pending.clear();
-        try { channel.close(); } catch { /* ignore */ }
-        if (err) reject(err); else resolve(value);
-      };
-      const send = msg => { try { channel.send(msg); } catch { done(codeErr('RATE_LIMIT_CHANNEL_CLOSED')); throw codeErr('RATE_LIMIT_CHANNEL_CLOSED'); } };
-      const call = (m, p) => new Promise((res, rej) => { const id = nextId++; pending.set(id, { resolve: res, reject: rej }); send({ method: m, id, params: p }); });
-      channel.setHandlers({
-        onClose: () => done(codeErr('RATE_LIMIT_CHANNEL_CLOSED')),
-        onMessage: msg => {
-          if (settled || !isObj(msg) || ++count > 200) { if (count > 200) done(codeErr('RATE_LIMIT_PROTOCOL')); return; }
-          if (typeof msg.method === 'string') {
-            // Server-initiated requests (approvals, elicitations, ...) are never answered with consent.
-            if (msg.id !== undefined && msg.id !== null) { try { channel.send({ id: msg.id, error: { code: -32601, message: 'unsupported' } }); } catch { /* ignore */ } }
-            return;
-          }
-          const p = pending.get(msg.id);
-          if (!p) return;
-          pending.delete(msg.id);
-          if (msg.error !== undefined || !isObj(msg.result)) p.reject(codeErr('RATE_LIMIT_RPC_ERROR')); else p.resolve(msg.result);
-        }
-      });
-      (async () => {
-        await call('initialize', { clientInfo: info });
-        send({ method: 'initialized', params: {} });
-        done(null, await call(method, args));
-      })().catch(e => done(e && typeof e.code === 'string' && e.code.startsWith('RATE_LIMIT_') ? e : codeErr('RATE_LIMIT_PROTOCOL')));
-    });
-  };
+  return () => require('./app-server.cjs').createStdioChannel({
+    spawn: spawn || require('node:child_process').spawn,
+    codexPath, codexHome, codexEnv, maxLineBytes: 1024 * 1024
+  });
 }
 
-module.exports = { createRateLimitProbe, createAppServerRequest, normalizeRateLimits, METHOD, LIMIT_ID, SLOTS };
+function createAppServerRequest(options = {}) {
+  const channelFactory = appServerChannelFactory(options);
+  const once = { ...options, channelFactory, lifetimeMs: options.timeoutMs ?? 15000, maxRequests: 1, maxMessages: 200 };
+  return (method, params) => withAppServerSession(once, (request) => request(method, params));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Explicitly owned, reusable READ-ONLY session for one diagnostic batch.
+//
+// Why: createAppServerRequest spawns a fresh app-server per call. A fresh process has no loaded threads, so
+// thread/read reports `notLoaded` and account/read can be answered before auth is warmed. One initialized stdio
+// session lets a batch (account/read, thread/read, thread/list, thread/turns/list, rate limits) share one process.
+//
+// Honest limits (do not over-read results):
+//  * A session we spawn is a SEPARATE client from the Desktop app. It does not see the Desktop's in-memory loaded
+//    threads, so `notLoaded` stays "unknown", never "idle". The only way to load a thread is thread/resume, which
+//    attaches/mutates a live session and is deliberately NOT allowed here. turn/start and turn/steer are not allowed
+//    either (turn/steer needs expectedTurnId and is not a new turn).
+//  * stdio has no shared-server option. Reaching the Desktop's own server needs an explicitly configured
+//    socket/websocket, which this module does not open.
+//  * Independent clients race: any fact is a point-in-time observation that may be stale on the next tick. Callers
+//    must treat facts as bounded validation (fresh, re-checked right before acting), not as a lock.
+//  * Bounds: request count, message count, per-request timeout and total lifetime are all capped; reaching any
+//    bound closes the session. After close() every request rejects RATE_LIMIT_CHANNEL_CLOSED.
+//  * Server-initiated requests (approvals, elicitations) are always refused, never approved.
+//
+// Usage: prefer withAppServerSession(opts, async (request) => ...) which always closes. Or own it:
+//   const s = createAppServerSession(opts); try { await s.request(...) } finally { s.close(); }
+function resolveAllowedArgs(method, params, { allowLatestTurn, allowTaskFacts }) {
+  if (method === METHOD) return { ok: true, args: undefined };
+  if (method === TURNS_METHOD && (allowLatestTurn || allowTaskFacts)) {
+    return validThreadId(params?.threadId)
+      ? { ok: true, args: { threadId: params.threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' } } : { ok: false };
+  }
+  if (allowTaskFacts && Object.prototype.hasOwnProperty.call(FACT_ARGS, method)) {
+    const args = FACT_ARGS[method](params);
+    return args === null ? { ok: false } : { ok: true, args };
+  }
+  return { ok: false };
+}
+
+function createAppServerSession({ channelFactory, codexPath, codexHome, codexEnv, spawn, timeoutMs = 15000, lifetimeMs = 60000,
+  maxRequests = 64, maxMessages = 2000, clientInfo, allowLatestTurn = false, allowTaskFacts = false } = {}) {
+  const factory = appServerChannelFactory({ channelFactory, codexPath, codexHome, codexEnv, spawn });
+  const info = { name: 'abrosko_desktop_hub', title: 'Abrosko Desktop Hub', version: '1', ...(clientInfo || {}) };
+  const policy = { allowLatestTurn, allowTaskFacts };
+  let channel = null, ready = null, closed = false, nextId = 1, requests = 0, messages = 0, lifeTimer = null;
+  const pending = new Map();
+
+  function shutdown(err) {
+    if (closed) return;
+    closed = true;
+    if (lifeTimer) clearTimeout(lifeTimer);
+    const e = err || codeErr('RATE_LIMIT_CHANNEL_CLOSED');
+    for (const p of pending.values()) { clearTimeout(p.timer); p.reject(e); }
+    pending.clear();
+    if (channel) { try { channel.close(); } catch { /* ignore */ } }
+  }
+  const rawSend = (msg) => { try { channel.send(msg); } catch { shutdown(codeErr('RATE_LIMIT_CHANNEL_CLOSED')); throw codeErr('RATE_LIMIT_CHANNEL_CLOSED'); } };
+  function call(method, args) {
+    return new Promise((resolve, reject) => {
+      if (closed) return reject(codeErr('RATE_LIMIT_CHANNEL_CLOSED'));
+      const id = nextId++;
+      // A timed-out request makes later responses ambiguous, so it ends the whole session.
+      const timer = setTimeout(() => shutdown(codeErr('RATE_LIMIT_TIMEOUT')), timeoutMs);
+      pending.set(id, { resolve, reject, timer });
+      try { rawSend({ method, id, params: args }); } catch (e) { pending.delete(id); clearTimeout(timer); reject(e); }
+    });
+  }
+  function start() {
+    if (ready) return ready;
+    try { channel = factory(); } catch { shutdown(codeErr('RATE_LIMIT_SPAWN_FAILED')); return (ready = Promise.reject(codeErr('RATE_LIMIT_SPAWN_FAILED'))); }
+    lifeTimer = setTimeout(() => shutdown(codeErr('RATE_LIMIT_TIMEOUT')), lifetimeMs);
+    if (lifeTimer.unref) lifeTimer.unref();
+    channel.setHandlers({
+      onClose: () => shutdown(codeErr('RATE_LIMIT_CHANNEL_CLOSED')),
+      onMessage: (msg) => {
+        if (closed || !isObj(msg)) return;
+        if (++messages > maxMessages) return shutdown(codeErr('RATE_LIMIT_PROTOCOL'));
+        if (typeof msg.method === 'string') {
+          // Approvals / elicitations / anything server-initiated: refuse, never consent.
+          if (msg.id !== undefined && msg.id !== null) { try { channel.send({ id: msg.id, error: { code: -32601, message: 'unsupported' } }); } catch { /* ignore */ } }
+          return;
+        }
+        const p = pending.get(msg.id);
+        if (!p) return;
+        pending.delete(msg.id); clearTimeout(p.timer);
+        if (msg.error !== undefined || !isObj(msg.result)) p.reject(codeErr('RATE_LIMIT_RPC_ERROR')); else p.resolve(msg.result);
+      }
+    });
+    ready = (async () => {
+      await call('initialize', { clientInfo: info });
+      rawSend({ method: 'initialized', params: {} });
+    })().catch((e) => { const c = e && typeof e.code === 'string' && e.code.startsWith('RATE_LIMIT_') ? e : codeErr('RATE_LIMIT_PROTOCOL'); shutdown(c); throw c; });
+    return ready;
+  }
+
+  async function request(method, params) {
+    if (closed) throw codeErr('RATE_LIMIT_CHANNEL_CLOSED');
+    const r = resolveAllowedArgs(method, params, policy); // allowlist first: forbidden methods never spawn anything
+    if (!r.ok) throw codeErr('RATE_LIMIT_METHOD_FORBIDDEN');
+    if (++requests > maxRequests) throw codeErr('RATE_LIMIT_PROTOCOL');
+    try { await start(); return await call(method, r.args); }
+    catch (e) { throw e && typeof e.code === 'string' && e.code.startsWith('RATE_LIMIT_') ? e : codeErr('RATE_LIMIT_PROTOCOL'); }
+  }
+  return { request, close: () => shutdown(), get closed() { return closed; } };
+}
+
+// Deterministic closure: the session is always closed when fn settles, however it settles.
+async function withAppServerSession(opts, fn) {
+  const session = createAppServerSession(opts);
+  try { return await fn(session.request, session); }
+  finally { session.close(); }
+}
+
+module.exports = { createRateLimitProbe, createAppServerRequest, createAppServerSession, withAppServerSession, normalizeRateLimits, METHOD, LIMIT_ID, SLOTS };

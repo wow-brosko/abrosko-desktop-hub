@@ -540,6 +540,7 @@ function createBridge({ file, bot, codex, route, routes: multiRoutes, botId = nu
   }
 
   const refusal = () => Object.assign(fail('continuation_refused'), { notSent: true });
+  const conflict = () => Object.assign(fail('continuation_conflict'), { notSent: true, conflict: true });
 
   function enqueueContinuation({ key, routeKey, threadId, expectedTurnId, account, text, binding, checkSettings }) {
     return serialize(async () => {
@@ -561,12 +562,17 @@ function createBridge({ file, bot, codex, route, routes: multiRoutes, botId = nu
       if (!claim.changes) {
         const previous = db.prepare('SELECT state FROM continuation_claims WHERE thread_id=? AND failed_turn=?').get(threadId, expectedTurnId);
         if (previous?.state === 'completed') return;
+        if (previous?.state === 'conflict') throw conflict();
         throw fail('continuation_uncertain');
       }
       try {
         await codex.runTurn({ threadId, text, continuation: { expectedTurnId, account, permitted } });
         db.prepare("UPDATE continuation_claims SET state='completed' WHERE key=?").run(key);
       } catch (e) {
+        if (e?.phase === 'before_start' && e.code === 'codex_continuation_conflict') {
+          db.prepare("UPDATE continuation_claims SET state='conflict' WHERE key=?").run(key);
+          throw conflict();
+        }
         if (e?.phase === 'before_start') {
           db.prepare("DELETE FROM continuation_claims WHERE key=? AND state='claimed'").run(key);
           throw refusal();

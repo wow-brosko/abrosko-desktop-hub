@@ -24,7 +24,7 @@ const R = Object.freeze({
   ACCOUNT_UNKNOWN: 'ACCOUNT_UNKNOWN', ACCOUNT_NOT_ALLOWED: 'ACCOUNT_NOT_ALLOWED', ACCOUNT_SWITCHED_CONTINUED: 'ACCOUNT_SWITCHED_CONTINUED',
   CHAT_UNKNOWN: 'CHAT_UNKNOWN', CHAT_NOT_ALLOWED: 'CHAT_NOT_ALLOWED', CHAT_ARCHIVED: 'CHAT_ARCHIVED',
   PROBE_FAILED: 'PROBE_FAILED', DISPATCHING: 'DISPATCHING', QUEUED: 'QUEUED', DISPATCH_FAILED_UNKNOWN: 'DISPATCH_FAILED_UNKNOWN',
-  DISPATCH_REFUSED: 'DISPATCH_REFUSED',
+  DISPATCH_REFUSED: 'DISPATCH_REFUSED', CONCURRENT_ACTIVITY: 'CONCURRENT_ACTIVITY',
   RESTART_UNKNOWN: 'RESTART_UNKNOWN', RUN_NOW: 'RUN_NOW', STUDENT_RUNTIME: 'STUDENT_RUNTIME'
 });
 // Unknown-category codes block dispatch and are never converted to success.
@@ -235,6 +235,11 @@ function createScheduler({ db, config, queue, probe, notify = null, clock = Date
     try {
       await queue(JSON.parse(row.snapshot).routeId, v.text, 'automation:' + row.key);
     } catch (e) {
+      if (e?.notSent === true && e.conflict === true) {
+        setStatus(row.key, 'skipped', [R.CONCURRENT_ACTIVITY]);
+        log(row.key, 'skipped', [R.CONCURRENT_ACTIVITY]);
+        return 'skipped';
+      }
       // The queue proves nothing left the process (it refused before any side effect): back to blocked for a bounded retry.
       if (e && e.notSent === true) {
         setStatus(row.key, 'blocked', [R.DISPATCH_REFUSED]); log(row.key, 'blocked', [R.DISPATCH_REFUSED]); return 'blocked';

@@ -36,6 +36,7 @@ namespace ABrosko.DesktopHub
         private static readonly Dictionary<string, string> En = new Dictionary<string, string>
         {
             { "app.title", "ABrosko Desktop Hub" },
+            { "app.running", "ABrosko Desktop Hub is already running for this user. Open it from the taskbar or the notification area." },
             { "lang.en", "English" },
             { "lang.ru", "Русский" },
 
@@ -51,6 +52,7 @@ namespace ABrosko.DesktopHub
             { "overview.lead", "What is saved on this computer. This window is not connected to a runtime, so live state is shown as unknown." },
             { "overview.file", "Settings file" },
             { "overview.file.state", "State" },
+            { "overview.file.reason", "Reason" },
             { "overview.file.path", "Location" },
             { "overview.file.modified", "Last changed" },
             { "overview.components", "Components" },
@@ -115,6 +117,11 @@ namespace ABrosko.DesktopHub
             { "theme.light", "Light" },
             { "theme.dark", "Dark" },
             { "settings.tray", "Keep running in the notification area when the window is closed" },
+            { "settings.file.blocked", "Saving is turned off so the file is not overwritten. Correct the file and reload it, or set it aside to start with new settings; the old file is kept in the same folder." },
+            { "settings.updates", "Updates" },
+            { "settings.updates.text", "Updates are installed by hand. Download the package ZIP, compare its checksum through a channel you trust, unpack it and run Install-Windows.ps1 with -Apply. The installer checks every file against the package manifest (SHA-256) and keeps the previous version for -Rollback. The manifest shows that the package is intact, not who published it. This window does not look for, download or install updates." },
+            { "github.section", "GitHub - not connected" },
+            { "github.text", "Not set up in this window: there are no GitHub connection settings to save here, and nothing is sent to GitHub. A read-only repository check exists as a separate adapter and is not connected to this window. Releases and updates are not looked up." },
             { "settings.keys", "Keyboard" },
             { "settings.keys.text", "Ctrl+1 to Ctrl+7 open a section. F6 moves between the section list and the page. Ctrl+S saves the current page. Arrow keys and Page Up / Page Down scroll a focused page." },
             { "action.openFolder", "Open folder" },
@@ -125,6 +132,7 @@ namespace ABrosko.DesktopHub
             { "setAside.done", "Renamed to: {0}" },
             { "setAside.fail", "The file could not be renamed. Nothing was changed." },
             { "reload.done", "Reloaded from disk." },
+            { "reload.confirm", "Reload settings from disk? Unsaved changes will be discarded." },
             { "folder.missing", "The folder does not exist yet. It is created on the first save." },
             { "folder.fail", "The folder could not be opened." },
 
@@ -165,6 +173,7 @@ namespace ABrosko.DesktopHub
             { "action.create", "Create settings.json" },
             { "action.finish", "Finish setup" },
             { "onboarding.done", "Setup is complete. The settings file exists and can be edited in the other sections." },
+            { "onboarding.next", "Afterwards: in Telegram route and Codex route, enter the route keys and the token reference and configure the local route, then turn on Delivery. Enrollment and starting the worker are separate commands and are not run from this window." },
 
             // Local diagnostics (ConnectorReport). "diag.state.<token>" and "diag.source.<token>" are looked up
             // by the lower-cased value the report returns; values without a key are shown as "Reported: <value>".
@@ -447,6 +456,7 @@ namespace ABrosko.DesktopHub
             { "auto.reason.QUEUED", "Sent to the queue" },
             { "auto.reason.DISPATCH_FAILED_UNKNOWN", "Sending failed, result unknown" },
             { "auto.reason.DISPATCH_REFUSED", "Sending refused, nothing was sent" },
+            { "auto.reason.CONCURRENT_ACTIVITY", "Another turn was detected; continuation skipped" },
             { "auto.reason.RESTART_UNKNOWN", "Restart during sending" },
             { "auto.reason.RUN_NOW", "Immediate run requested" },
             { "auto.reason.STUDENT_RUNTIME", "Runtime is not supported" },
@@ -522,6 +532,7 @@ namespace ABrosko.DesktopHub
 
         private static readonly Dictionary<string, string> Ru = new Dictionary<string, string>
         {
+            { "app.running", "ABrosko Desktop Hub уже запущен для этого пользователя. Откройте его с панели задач или из области уведомлений." },
             { "nav.label", "Разделы" },
             { "nav.overview", "Обзор" },
             { "nav.telegram", "Маршрут Telegram" },
@@ -534,6 +545,7 @@ namespace ABrosko.DesktopHub
             { "overview.lead", "Что сохранено на этом компьютере. Окно не подключено к среде выполнения, поэтому текущее состояние показано как неизвестное." },
             { "overview.file", "Файл настроек" },
             { "overview.file.state", "Состояние" },
+            { "overview.file.reason", "Причина" },
             { "overview.file.path", "Расположение" },
             { "overview.file.modified", "Последнее изменение" },
             { "overview.components", "Компоненты" },
@@ -598,6 +610,11 @@ namespace ABrosko.DesktopHub
             { "theme.light", "Светлая" },
             { "theme.dark", "Тёмная" },
             { "settings.tray", "Оставаться в области уведомлений при закрытии окна" },
+            { "settings.file.blocked", "Сохранение отключено, чтобы файл не был перезаписан. Исправьте файл и перечитайте его или отложите, чтобы начать с новыми настройками; прежний файл останется в той же папке." },
+            { "settings.updates", "Обновления" },
+            { "settings.updates.text", "Обновления устанавливаются вручную. Скачайте ZIP пакета, сверьте его контрольную сумму по доверенному источнику, распакуйте и запустите Install-Windows.ps1 с параметром -Apply. Установщик сверяет каждый файл с манифестом пакета (SHA-256) и сохраняет предыдущую версию для -Rollback. Манифест подтверждает целостность пакета, но не его издателя. Это окно не ищет, не скачивает и не устанавливает обновления." },
+            { "github.section", "GitHub - не подключён" },
+            { "github.text", "В этом окне не настраивается: параметров подключения к GitHub здесь нет, и в GitHub ничего не отправляется. Проверка репозитория только на чтение существует как отдельный адаптер и к этому окну не подключена. Выпуски и обновления не запрашиваются." },
             { "settings.keys", "Клавиатура" },
             { "settings.keys.text", "Ctrl+1 - Ctrl+7 открывают раздел. F6 переключает между списком разделов и страницей. Ctrl+S сохраняет текущую страницу. Стрелки и Page Up / Page Down прокручивают страницу, когда она в фокусе." },
             { "action.openFolder", "Открыть папку" },
@@ -608,6 +625,7 @@ namespace ABrosko.DesktopHub
             { "setAside.done", "Переименован в: {0}" },
             { "setAside.fail", "Не удалось переименовать файл. Ничего не изменено." },
             { "reload.done", "Перечитано с диска." },
+            { "reload.confirm", "Перечитать настройки с диска? Несохранённые изменения будут потеряны." },
             { "folder.missing", "Папки ещё нет. Она создаётся при первом сохранении." },
             { "folder.fail", "Не удалось открыть папку." },
 
@@ -648,6 +666,7 @@ namespace ABrosko.DesktopHub
             { "action.create", "Создать settings.json" },
             { "action.finish", "Завершить настройку" },
             { "onboarding.done", "Настройка завершена. Файл настроек существует, его можно изменять в остальных разделах." },
+            { "onboarding.next", "Затем: в разделах «Маршрут Telegram» и «Маршрут Codex» укажите ключи маршрутов и ссылку на токен и настройте локальный маршрут, после этого включите доставку в разделе «Доставка». Регистрация и запуск службы выполняются отдельными командами и из этого окна не запускаются." },
 
             { "diag.overview.lead", "Что сохранено на этом компьютере и что сообщает локальный отчёт диагностики. Из этого окна ничего не запускается и никуда не подключается." },
             { "diag.delivery.lead", "Локальная диагностика доставки и конфигурация доставки, сохранённая на этом компьютере." },
@@ -921,6 +940,7 @@ namespace ABrosko.DesktopHub
             { "auto.reason.QUEUED", "Передано в очередь" },
             { "auto.reason.DISPATCH_FAILED_UNKNOWN", "Сбой отправки, результат неизвестен" },
             { "auto.reason.DISPATCH_REFUSED", "Отправка отклонена, ничего не отправлено" },
+            { "auto.reason.CONCURRENT_ACTIVITY", "Обнаружен другой запуск, автопродолжение пропущено" },
             { "auto.reason.RESTART_UNKNOWN", "Перезапуск во время отправки" },
             { "auto.reason.RUN_NOW", "Запрошен немедленный запуск" },
             { "auto.reason.STUDENT_RUNTIME", "Среда выполнения не поддерживается" },

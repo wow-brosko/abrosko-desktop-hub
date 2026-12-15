@@ -3,7 +3,7 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { CodexAppServerAdapter } = require('./app-server.cjs');
-const { accountFingerprint } = require('../../packages/runtime/automation-facts.cjs');
+const { accountFingerprint, accountFingerprintFromAccount } = require('../../packages/runtime/automation-facts.cjs');
 
 const T = 'thread-1', U = 'turn-1';
 const ok = (id, result) => ({ id, result });
@@ -62,12 +62,13 @@ test('profile mode preserves Codex policies and still denies requests for approv
 
 test('continuation starts only after the latest interrupted turn, account, quota and local selection agree', async () => {
   const expectedTurnId = 'interrupted-turn';
-  for (const mismatch of [null, 'newer', 'account', 'quota', 'active', 'local']) {
+  for (const mismatch of [null, 'email', 'newer', 'account', 'quota', 'active', 'local', 'activity-event']) {
     const h = harness((m, api) => {
       const responses = {
         initialize: {},
         'thread/resume': { thread: { id: T } },
-        'account/read': { account: { type: 'chatgpt' }, userId: mismatch === 'account' ? 'other-user' : 'fixture-user' },
+        'account/read': mismatch === 'email' ? { account: { type: 'chatgpt', email: 'example@invalid.test' } }
+          : { account: { type: 'chatgpt' }, userId: mismatch === 'account' ? 'other-user' : 'fixture-user' },
         'account/rateLimits/read': { rateLimits: { primary: { usedPercent: mismatch === 'quota' ? 100 : 10 }, secondary: { usedPercent: 20 } } },
         'thread/list': { data: [{ id: T }] },
         'thread/read': { thread: { id: T, status: { type: mismatch === 'active' ? 'active' : 'idle' } } },
@@ -75,16 +76,22 @@ test('continuation starts only after the latest interrupted turn, account, quota
           status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded' } }] },
         'turn/start': { turn: { id: U } }
       };
+      if (m.method === 'thread/turns/list' && mismatch === 'activity-event') {
+        api.emit({ method: 'thread/status/changed', params: { threadId: T, status: { type: 'active' } } });
+      }
       if (responses[m.method]) api.emit(ok(m.id, responses[m.method]));
       if (m.method === 'turn/start') { api.emit(agent('continued')); api.emit(done()); }
     }, { executionMode: 'profile' });
+    const shouldStart = mismatch === null || mismatch === 'email';
     const request = h.adapter.runTurn({ threadId: T, text: 'continue', continuation: {
-      expectedTurnId, account: accountFingerprint('fixture-user'), permitted: () => mismatch !== 'local'
+      expectedTurnId, account: mismatch === 'email'
+        ? accountFingerprintFromAccount({ type: 'chatgpt', email: 'EXAMPLE@invalid.test' }) : accountFingerprint('fixture-user'),
+      permitted: () => mismatch !== 'local'
     } });
-    if (mismatch) await fails(request, 'codex_continuation_refused', 'before_start');
+    if (!shouldStart) await fails(request, mismatch === 'activity-event' ? 'codex_continuation_conflict' : 'codex_continuation_refused', 'before_start');
     else assert.equal((await request).text, 'continued');
     const start = h.sent.find((m) => m.method === 'turn/start');
-    assert.equal(Boolean(start), mismatch === null);
+    assert.equal(Boolean(start), shouldStart);
     if (start) {
       assert.equal(h.sent.at(-2).method, 'thread/turns/list');
       assert.equal(Object.hasOwn(start.params, 'approvalPolicy'), false);

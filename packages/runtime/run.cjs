@@ -304,10 +304,10 @@ async function main(argv, deps = {}) {
             stateDir: opts.stateDir, routes, profileSeed: cfg.codexHome || null,
             getRoutes: bridge.continuationRoutes,
             enqueueContinuation,
-            createRequest: () => {
+            openProbeSession: () => {
               if (!cfg.codexHome) throw fail('bad_codex'); // a dedicated profile home is required
               const aenv = childEnv(env, cfg);
-              return require('../../adapters/codex/rate-limit-probe.cjs').createAppServerRequest({
+              return require('../../adapters/codex/rate-limit-probe.cjs').createAppServerSession({
                 codexPath: cfg.codexPath, codexHome: cfg.codexHome, codexEnv: aenv, allowTaskFacts: true,
                 spawn: (c, a, o) => (deps.spawn || childProcess.spawn)(c, a, { ...o, cwd: cfg.workspacePath, env: aenv })
               });

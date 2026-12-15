@@ -8,11 +8,41 @@ const path = require('node:path');
 const { createAutomationRuntime, SETTINGS_FILE } = require('./automation-runtime.cjs');
 const { createTaskFacts } = require('./automation-facts.cjs');
 const { buildStatus, STATUS_FILE } = require('./automation-status.cjs');
-const { createAppServerRequest } = require('../../adapters/codex/rate-limit-probe.cjs');
+const { createAppServerRequest, createAppServerSession } = require('../../adapters/codex/rate-limit-probe.cjs');
 
 const exhausted = { rateLimits: { limitId: 'codex', primary: { usedPercent: 100, resetsAt: 2000000000, windowDurationMins: 300 }, secondary: { usedPercent: 20, resetsAt: 2000000000, windowDurationMins: 10080 }, rateLimitReachedType: 'rate_limit_reached' } };
 const clean = { rateLimits: { limitId: 'codex', primary: { usedPercent: 10, resetsAt: 2000000000, windowDurationMins: 300 }, secondary: { usedPercent: 20, resetsAt: 2000000000, windowDurationMins: 10080 } } };
 const FAILED = { id: 'turn-1', status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded' } };
+
+test('one diagnostic batch uses a single handshake, refuses approvals and closes deterministically', async () => {
+  let channels = 0, closed = 0;
+  const sent = [];
+  const session = createAppServerSession({
+    allowTaskFacts: true, timeoutMs: 2000, channelFactory: () => {
+      channels++;
+      let handlers;
+      return {
+        setHandlers: (h) => { handlers = h; },
+        send(m) {
+          sent.push(m);
+          if (m.method === 'account/read') handlers.onMessage({ id: 'approval', method: 'item/commandExecution/requestApproval' });
+          if (m.id && m.method) handlers.onMessage({ id: m.id, result: { ok: true } });
+        },
+        close() { closed++; }
+      };
+    }
+  });
+  try {
+    await assert.rejects(session.request('turn/start'), { code: 'RATE_LIMIT_METHOD_FORBIDDEN' });
+    assert.equal(channels, 0);
+    await Promise.all([session.request('account/read'), session.request('thread/read', { threadId: 'fixture' })]);
+    assert.equal(channels, 1);
+    assert.equal(sent.filter((m) => m.method === 'initialize').length, 1);
+    assert.deepEqual(sent.find((m) => m.id === 'approval'), { id: 'approval', error: { code: -32601, message: 'unsupported' } });
+  } finally { session.close(); }
+  assert.equal(closed, 1);
+  await assert.rejects(session.request('account/read'), { code: 'RATE_LIMIT_CHANNEL_CLOSED' });
+});
 
 function fx({ settings, armed = true, enqueue } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-disp-'));

@@ -185,7 +185,7 @@ function openDb(file) {
 // createRequest() -> request(method, params) for the dedicated profile (see adapters/codex/rate-limit-probe.cjs
 // createAppServerRequest; pass allowTaskFacts:true to enable dispatch verification); only called once enabled.
 function createAutomationRuntime({ stateDir, routes = null, getRoutes = null, enqueueContinuation = null, profileSeed = null,
-  createRequest = null, clock = Date.now } = {}) {
+  createRequest = null, openProbeSession = null, clock = Date.now } = {}) {
   if (typeof stateDir !== 'string' || !path.isAbsolute(stateDir)) throw coded('automation_invalid');
   if (!(Array.isArray(routes) && routes.length) && typeof getRoutes !== 'function') throw coded('automation_invalid');
   const file = path.join(stateDir, SETTINGS_FILE);
@@ -198,7 +198,6 @@ function createAutomationRuntime({ stateDir, routes = null, getRoutes = null, en
 
   let rt = null; // { db, config, scheduler }
   let observer = null;
-  let request = null;
   let applied = { sig: undefined, active: false, status: null, touched: false };
   let current = null; // last validated enabled settings
   let live = new Map(); // key -> normalized route, refreshed every step
@@ -275,48 +274,50 @@ function createAutomationRuntime({ stateDir, routes = null, getRoutes = null, en
 
   function applyChange(f) {
     if (f.kind === 'ok' && f.s.enabled) {
-      if (typeof createRequest !== 'function') throw coded('automation_unavailable');
-      const req = createRequest();
-      if (typeof req !== 'function') throw coded('automation_unavailable');
+      const req = typeof createRequest === 'function' ? createRequest() : null;
+      if (typeof req !== 'function' && typeof openProbeSession !== 'function') throw coded('automation_unavailable');
+      const readBatch = async (read) => {
+        if (typeof openProbeSession !== 'function') return read(req);
+        const session = await openProbeSession();
+        try { return await read(session.request); }
+        finally { session.close(); }
+      };
       const s = f.s;
       syncConfig(s);
       const { db, config, scheduler } = rt;
-      request = req;
       current = s;
       armed = s.mode === 'dispatch' && dispatchCapable;
       const { createRateLimitProbe } = require('../../adapters/codex/rate-limit-probe.cjs');
-      const probe = createRateLimitProbe({ request: req, profileId, clock });
+      const probe = createRateLimitProbe({ request: (method, params) => readBatch((request) => request(method, params)), profileId, clock });
       observer = createQuotaObserver({
         db, scheduler, config, probe, clock, profileId, minIntervalMs: s.probeIntervalMs,
-        listRoutes: async () => {
+        listRoutes: () => readBatch(async (batch) => {
+          const account = armed ? await readAccount(batch) : null;
+          if (armed && account === null) return null;
           const confirmed = await Promise.all(current.routes.map(async ({ key }) => {
             const route = live.get(key);
             if (!route || !route.enabled) return null; // not enrolled/enabled now: never plan
             const threadId = route.threadId;
             let latest;
-            try { latest = await req('thread/turns/list', { threadId }); }
+            try { latest = await batch('thread/turns/list', { threadId }); }
             catch { return undefined; }
             if (!Array.isArray(latest?.data) || latest.data.length > 1) return undefined;
             const turn = latest.data[0];
             if (turn?.status !== 'failed' || turn.error?.codexErrorInfo !== 'usageLimitExceeded'
               || typeof turn.id !== 'string' || !turn.id || turn.id.length > 256) return null;
-            let account = null;
-            if (armed) { // the account fingerprint is frozen into the plan and compared again before dispatch
-              account = await readAccount(req);
-              if (account === null) return undefined;
-            }
             return { routeId: key, taskId: turn.id, binding: threadId, bindingFingerprint: route.binding,
               account, runtime: 'codex', active: false, limitInterrupted: true };
           }));
           // Unknown observations stay eligible for a later retry; never plan from a partial snapshot.
           return confirmed.includes(undefined) ? null : confirmed.filter(Boolean);
-        }
+        })
       });
       rt.setVerify(createTaskFacts({
-        request: req, readWindows: () => observer.readWindows(), resolveRoutes: async () => [...live.values()], isSelected: selectedLive
+        request: req, openSession: openProbeSession, readWindows: () => observer.readWindows(),
+        resolveRoutes: async () => [...live.values()], isSelected: selectedLive
       }));
     } else {
-      observer = null; current = null; request = null; armed = false;
+      observer = null; current = null; armed = false;
       goOff();
     }
   }

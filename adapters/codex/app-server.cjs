@@ -12,7 +12,7 @@ const nodePath = require('node:path');
 const childProcess = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
 const { buildChildEnv } = require('../../packages/runtime/child-env.cjs');
-const { accountFingerprint } = require('../../packages/runtime/automation-facts.cjs');
+const { fingerprintAccountResponse } = require('../../packages/runtime/automation-facts.cjs');
 const { normalizeRateLimits } = require('./rate-limit-probe.cjs');
 
 // phase: 'before_start' (nothing sent), 'start_unconfirmed' (turn/start sent, no acceptance: ambiguous),
@@ -42,7 +42,7 @@ async function checkContinuation(request, threadId, { expectedTurnId, account, p
     request('thread/list', { archived: false, currentAccountOnly: true, includedThreadIds: [threadId], limit: 1 })
   ]);
   const limits = normalizeRateLimits(rateLimits);
-  if (!identity.account || !account || accountFingerprint(identity.userId) !== account ||
+  if (!account || fingerprintAccountResponse(identity) !== account ||
     !limits.ok || !limits.typeValid || limits.reachedType ||
     !['primary', 'secondary'].every((slot) => limits.windows[slot]?.usedPercent < 100) ||
     !Array.isArray(live.data) || live.data.length !== 1 || live.data[0]?.id !== threadId) return false;
@@ -118,6 +118,7 @@ class CodexAppServerAdapter {
 
     return new Promise((resolve, reject) => {
       let settled = false, nextId = 1, count = 0, startSent = false, turnId = null, observed = false, timer = null;
+      let competingActivity = false;
       const pending = new Map();
       const turns = new Map(); // turnId -> { texts, bytes, terminal }
       const phase = () => (observed ? 'observed' : turnId ? 'accepted' : startSent ? 'start_unconfirmed' : 'before_start');
@@ -157,6 +158,8 @@ class CodexAppServerAdapter {
       };
       const onNotification = (method, params) => {
         if (!params || typeof params !== 'object' || params.threadId !== threadId) return; // wrong/missing thread ignored
+        if (continuation && !startSent && (method === 'turn/started' ||
+          (method === 'thread/status/changed' && params.status?.type === 'active'))) competingActivity = true;
         if (method === 'item/completed') {
           const item = params.item;
           if (typeof params.turnId !== 'string' || !item || item.type !== 'agentMessage' || typeof item.text !== 'string') return;
@@ -207,7 +210,11 @@ class CodexAppServerAdapter {
         send({ method: 'initialized', params: {} });
         const resumed = await request('thread/resume', { threadId });
         if (!resumed.thread || resumed.thread.id !== threadId) return done('codex_thread_mismatch');
-        if (continuation && !await checkContinuation(request, threadId, continuation)) return done('codex_continuation_refused');
+        if (continuation) {
+          const ready = await checkContinuation(request, threadId, continuation);
+          if (competingActivity) return done('codex_continuation_conflict');
+          if (!ready) return done('codex_continuation_refused');
+        }
         if (settled) return;
         startSent = true;
         const started = await request('turn/start', {

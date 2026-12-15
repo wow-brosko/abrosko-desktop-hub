@@ -82,6 +82,8 @@ namespace ABrosko.DesktopHub
 
             RunCatalog(folder, utf8);
             RunAutomation(folder, utf8);
+            RunShellFlow(folder, utf8);
+            RunSingleInstance();
             foreach (string language in new string[] { "en", "ru" })
             {
                 L.Lang = language;
@@ -97,6 +99,106 @@ namespace ABrosko.DesktopHub
                     Check(HasText(dialog, L.T("auto.worker.none")), "worker state reported as not available");
                 }
             }
+        }
+
+        // First run, settings recovery and the status labels, in a folder of their own. The shell is constructed
+        // but never shown, so no window, tray icon or message box appears.
+        private static void RunShellFlow(string root, UTF8Encoding utf8)
+        {
+            string folder = Path.Combine(root, "shell-flow");
+            Directory.CreateDirectory(folder);
+            var store = new SettingsStore(folder);
+
+            // No settings file: the getting-started page is in front and creates the file.
+            using (var shell = new StandaloneShell(store))
+            {
+                Check(HasText(shell, L.T("onboarding.step1")) && HasText(shell, L.T("onboarding.step3")), "first run opens all getting-started steps");
+                Check(HasText(shell, L.T("action.create")) && HasText(shell, L.T("onboarding.next")), "create action and next steps offered");
+                Check(!File.Exists(store.FilePath), "nothing written before the explicit save");
+                Check(shell.SaveCurrentPage(), "settings file created from getting started");
+                LoadResult created = store.Load();
+                Check(created.Status == LoadStatus.Ok && created.Settings.OnboardingCompleted && !created.Settings.DeliveryEnabled
+                    && !created.Settings.TelegramEnabled && !created.Settings.CodexEnabled, "created file has setup recorded and everything off");
+                Check(HasText(shell, L.T("onboarding.done")) && !HasText(shell, L.T("action.create")), "completed setup reported");
+            }
+
+            // An existing file without the setup mark is finished, not created again.
+            File.WriteAllText(store.FilePath, "{\"schemaVersion\":1,\"language\":\"en\"}", utf8);
+            using (var shell = new StandaloneShell(store))
+            {
+                Check(HasText(shell, L.T("nav.overview")) && !HasText(shell, L.T("onboarding.step3")), "existing file opens the overview");
+                shell.Open("onboarding");
+                Check(HasText(shell, L.T("action.finish")) && HasText(shell, L.T("onboarding.finish.note")), "finish offered for an existing file");
+            }
+
+            foreach (string language in new string[] { "en", "ru" })
+            {
+                File.WriteAllText(store.FilePath, "{\"schemaVersion\":1,\"language\":\"" + language + "\",\"window\":{\"closeToTray\":true}}", utf8);
+                using (var shell = new StandaloneShell(store))
+                {
+                    Check(L.Lang == language && !shell.TrayShown, "no tray icon before the window is shown");
+                    shell.Open("settings");
+                    Check(HasText(shell, L.T("settings.updates.text")), "manual verified update described");
+                    Check(HasText(shell, L.T("action.reload")) && !HasText(shell, L.T("action.setAside")), "usable file offers reload only");
+                    shell.Open("integrations");
+                    Check(HasText(shell, L.T("github.section")) && HasText(shell, L.T("github.text")), "github shown as not connected");
+                }
+            }
+
+            // An unusable file: reason shown, saving off, file left alone until it is reloaded or set aside.
+            string bad = "{\"schemaVersion\":1,\"language\":";
+            File.WriteAllText(store.FilePath, bad, utf8);
+            using (var shell = new StandaloneShell(store))
+            {
+                Check(HasText(shell, L.T("file.invalid")) && HasText(shell, L.T("err.parse")), "overview states the reason");
+                Check(HasText(shell, L.T("notice.resolve")) && HasText(shell, L.T("action.openSettings")), "overview points to recovery");
+                shell.Open("telegram");
+                Check(!shell.SaveCurrentPage() && HasText(shell, L.T("notice.resolve")), "saving is off and explained");
+                shell.Open("onboarding");
+                Check(!shell.SaveCurrentPage() && !HasText(shell, L.T("action.create")), "getting started cannot overwrite the file");
+                shell.Open("settings");
+                Check(HasText(shell, L.T("err.parse")) && HasText(shell, L.T("action.reload")) && HasText(shell, L.T("action.setAside")),
+                    "settings shows reason, reload and set aside");
+                Check(!shell.SaveCurrentPage() && File.ReadAllText(store.FilePath, utf8) == bad, "unusable file not overwritten");
+
+                File.WriteAllText(store.FilePath, "{\"schemaVersion\":1,\"language\":\"ru\"}", utf8);
+                shell.ReloadSettings();
+                Check(L.Lang == "ru" && HasText(shell, L.T("file.ok")) && HasText(shell, L.T("reload.done")), "corrected file reloaded");
+                Check(!HasText(shell, L.T("action.setAside")), "set aside withdrawn for a usable file");
+
+                File.WriteAllText(store.FilePath, bad, utf8);
+                shell.ReloadSettings();
+                Check(HasText(shell, L.T("file.invalid")) && HasText(shell, L.T("action.setAside")), "reload reports a file that became unusable");
+                shell.SetAsideSettings();
+                string[] kept = Directory.GetFiles(folder, "settings.invalid-*.json");
+                Check(!File.Exists(store.FilePath) && kept.Length == 1 && File.ReadAllText(kept[0], utf8) == bad, "file set aside intact, nothing created");
+                Check(HasText(shell, L.T("file.missing")) && HasText(shell, L.F("setAside.done", Path.GetFileName(kept[0]))), "set aside reported with the new name");
+                Check(shell.SaveCurrentPage() && store.Load().Status == LoadStatus.Ok, "saving works again after set aside");
+                Check(File.ReadAllText(kept[0], utf8) == bad, "set-aside file untouched by the new save");
+            }
+        }
+
+        // Named kernel objects only, under a random name: no process is started and no window is opened.
+        private static void RunSingleInstance()
+        {
+            string name = "ABrosko.DesktopHub.Smoke." + Guid.NewGuid().ToString("N");
+            using (var seen = new System.Threading.ManualResetEvent(false))
+            {
+                using (var first = new SingleInstance(name))
+                {
+                    Check(first.IsFirst, "first instance owns the name");
+                    first.Listen(delegate { seen.Set(); });
+                    using (var second = new SingleInstance(name))
+                    {
+                        Check(!second.IsFirst, "second instance detected");
+                        Check(second.Signal(), "second instance signals the first");
+                    }
+                    Check(seen.WaitOne(5000), "first instance asked to show itself");
+                }
+                using (var again = new SingleInstance(name))
+                    Check(again.IsFirst, "name released when the first instance ends");
+            }
+            Check(SingleInstance.UserScopedName().IndexOf('\\') < 0, "instance name is a plain per-user name");
         }
 
         private static CatalogRoute Route(string key, long chat, long user, string thread, bool enabled)

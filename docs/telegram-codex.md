@@ -142,6 +142,23 @@ no database, runs no extra process and prints nothing new.
   by Hub, even across a restart or later quota episode. The App Server checks and
   `turn/start` are separate calls. An action started concurrently in a different
   client can race that last check. Unconfirmed starts are held for reconciliation.
+- Diagnostic reads for one fact-check batch share an initialized App Server
+  connection. Both account verification and the final pre-start check use the
+  returned account identity. A missing user ID can be supplemented by the digest
+  of an explicit authenticated ChatGPT account email. A null account, an
+  incomparable identity, an unavailable thread or an unknown quota stays blocked.
+- `notLoaded` means the thread is not loaded in the queried server. A stored
+  journal and a successful history read establish that history exists, but
+  cannot establish inactivity in a different process. The worker does not
+  resume sessions merely to make their status look idle. The installed CLI may
+  offer `app-server proxy` against an existing Unix control socket, using the
+  supported WebSocket handshake. An explicit shared connection and positive
+  account/thread facts are needed before depending on it for activity checks.
+- `turn/steer` binds to an active turn; it does not conditionally start a new
+  turn after a failed one. Hub serializes its own manual and automatic work.
+  A competing activity event on the start connection cancels the continuation
+  and persists the conflict. Activity invisible to that connection remains
+  an independent-client race. No uncertain start is replayed.
 - `automation-status.json` exposes bounded, local plan history and opaque references
   for cancelling pending plans. Keep it and `automation.sqlite` private.
 
